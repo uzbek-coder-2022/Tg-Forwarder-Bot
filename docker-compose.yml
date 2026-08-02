@@ -1,0 +1,111 @@
+name: tgforwarder
+
+networks:
+  tgforwarder_net:
+    driver: bridge
+
+volumes:
+  tgforwarder_pgdata:
+  tgforwarder_redisdata:
+  tgforwarder_botapi_data:
+  tgforwarder_downloads:
+  tgforwarder_logs:
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tgforwarder_postgres
+    networks: [tgforwarder_net]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - tgforwarder_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: tgforwarder_redis
+    networks: [tgforwarder_net]
+    volumes:
+      - tgforwarder_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  telegram-bot-api:
+    image: aiogram/telegram-bot-api:latest
+    container_name: tgforwarder_botapi
+    networks: [tgforwarder_net]
+    environment:
+      TELEGRAM_API_ID: ${BOT_API_ID}
+      TELEGRAM_API_HASH: ${BOT_API_HASH}
+      TELEGRAM_LOCAL: 1
+    volumes:
+      - tgforwarder_botapi_data:/var/lib/telegram-bot-api
+    restart: unless-stopped
+
+  migrate:
+    build: .
+    container_name: tgforwarder_migrate
+    networks: [tgforwarder_net]
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["alembic", "upgrade", "head"]
+
+  bot:
+    build: .
+    container_name: tgforwarder_bot
+    networks: [tgforwarder_net]
+    env_file: .env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      telegram-bot-api:
+        condition: service_started
+    volumes:
+      - tgforwarder_downloads:/app/downloads_tmp
+      - tgforwarder_logs:/app/logs
+      - tgforwarder_botapi_data:/var/lib/telegram-bot-api:ro
+    command: ["python", "-m", "bot.main"]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
+
+  worker:
+    build: .
+    container_name: tgforwarder_worker
+    networks: [tgforwarder_net]
+    env_file: .env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes:
+      - tgforwarder_downloads:/app/downloads_tmp
+      - tgforwarder_logs:/app/logs
+      - tgforwarder_botapi_data:/var/lib/telegram-bot-api
+    command: ["arq", "bot.worker.worker_settings.WorkerSettings"]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1G

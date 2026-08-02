@@ -1,0 +1,233 @@
+"""Yangi ko'chirish vazifasini yaratish FSM oqimi (3.3-bo'lim, dry-run + canary)."""
+from __future__ import annotations
+
+from aiogram import F, Router
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+
+from bot.config import settings
+from bot.db import crud
+from bot.keyboards.inline import confirm_cancel_kb, dry_run_kb, mode_selection_kb
+from bot.services import membership_service, queue_service, telethon_service
+from bot.services.membership_service import NotAMemberError
+from bot.services.telethon_service import SessionInvalidError
+from bot.states.forwarding_states import ForwardingStates
+
+router = Router(name="forwarding")
+
+
+@router.callback_query(F.data == "task:new")
+async def start_new_task(callback: CallbackQuery, state: FSMContext):
+    await callback.message.answer("📥 Manba kanal ID yoki username'ini yuboring:")
+    await state.set_state(ForwardingStates.waiting_source)
+    await callback.answer()
+
+
+@router.message(ForwardingStates.waiting_source)
+async def process_source(message: Message, state: FSMContext):
+    source = message.text.strip()
+    await message.answer("🔍 Tekshirilmoqda...")
+
+    try:
+        client = await telethon_service.get_user_client(message.from_user.id)
+    except SessionInvalidError:
+        await message.answer("🔐 Sessiyangiz endi amal qilmaydi. Iltimos qaytadan ro'yxatdan o'ting: /start")
+        await state.clear()
+        return
+
+    try:
+        entity = await client.get_entity(_parse_chat_ref(source))
+    except (ValueError, TypeError):
+        await message.answer("⚠️ Kanal topilmadi. ID yoki username'ni tekshirib qaytadan yuboring:")
+        return
+
+    blocked = await crud.is_chat_blocked(entity.id)
+    if blocked:
+        await message.answer(
+            "🚫 Ushbu kanaldan ko'chirish taqiqlangan (admin tomonidan bloklangan). "
+            "Boshqa manba kanal yuboring yoki bekor qiling."
+        )
+        return
+
+    try:
+        await membership_service.check_source_access(client, entity)
+    except NotAMemberError as exc:
+        await message.answer(f"⚠️ {exc}")
+        return
+
+    await state.update_data(source=source, source_id=entity.id)
+    await message.answer("✅ Siz ushbu kanalga a'zosiz, davom etamiz.\n\n📤 Endi maqsad kanal/guruhni yuboring:")
+    await state.set_state(ForwardingStates.waiting_target)
+
+
+@router.message(ForwardingStates.waiting_target)
+async def process_target(message: Message, state: FSMContext):
+    target = message.text.strip()
+
+    try:
+        client = await telethon_service.get_user_client(message.from_user.id)
+    except SessionInvalidError:
+        await message.answer("🔐 Sessiyangiz endi amal qilmaydi. Iltimos qaytadan ro'yxatdan o'ting: /start")
+        await state.clear()
+        return
+
+    try:
+        entity = await client.get_entity(_parse_chat_ref(target))
+    except (ValueError, TypeError):
+        await message.answer("⚠️ Kanal/guruh topilmadi. ID yoki username'ni tekshirib qaytadan yuboring:")
+        return
+
+    blocked = await crud.is_chat_blocked(entity.id)
+    if blocked:
+        await message.answer(
+            "🚫 Ushbu kanal/guruhga ko'chirish taqiqlangan (admin tomonidan bloklangan). "
+            "Boshqa maqsad yuboring yoki bekor qiling."
+        )
+        return
+
+    try:
+        await membership_service.check_target_write_access(client, entity)
+    except NotAMemberError as exc:
+        await message.answer(f"⚠️ {exc}")
+        return
+
+    await state.update_data(target=target, target_id=entity.id)
+    await message.answer("Qanday oraliqda ko'chiramiz?", reply_markup=mode_selection_kb())
+    await state.set_state(ForwardingStates.waiting_mode)
+
+
+@router.callback_query(ForwardingStates.waiting_mode, F.data.startswith("task:mode:"))
+async def process_mode(callback: CallbackQuery, state: FSMContext):
+    mode = callback.data.split(":")[-1]
+    await state.update_data(mode=mode)
+    await callback.message.answer("Boshlang'ich ID:")
+    await state.set_state(ForwardingStates.waiting_range_from)
+    await callback.answer()
+
+
+@router.message(ForwardingStates.waiting_range_from)
+async def process_range_from(message: Message, state: FSMContext):
+    if not message.text.isdigit():
+        await message.answer("⚠️ Raqam kiriting:")
+        return
+    await state.update_data(range_from=int(message.text))
+    await message.answer("Oxirgi ID:")
+    await state.set_state(ForwardingStates.waiting_range_to)
+
+
+@router.message(ForwardingStates.waiting_range_to)
+async def process_range_to(message: Message, state: FSMContext):
+    if not message.text.isdigit():
+        await message.answer("⚠️ Raqam kiriting:")
+        return
+    data = await state.get_data()
+    range_to = int(message.text)
+    if range_to <= data["range_from"]:
+        await message.answer("⚠️ Oxirgi ID boshlang'ich ID'dan katta bo'lishi kerak. Qaytadan kiriting:")
+        return
+    await state.update_data(range_to=range_to)
+
+    default_max = int(await crud.get_setting("default_max_messages_per_task", str(settings.DEFAULT_MAX_MESSAGES_PER_TASK)))
+    await message.answer(f"Nechta xabargacha ruxsat berilgan (max: {default_max}):")
+    await state.set_state(ForwardingStates.waiting_max_messages)
+
+
+@router.message(ForwardingStates.waiting_max_messages)
+async def process_max_messages(message: Message, state: FSMContext):
+    if not message.text.isdigit():
+        await message.answer("⚠️ Raqam kiriting:")
+        return
+
+    default_max = int(await crud.get_setting("default_max_messages_per_task", str(settings.DEFAULT_MAX_MESSAGES_PER_TASK)))
+    requested = int(message.text)
+    max_messages = min(requested, default_max)
+    await state.update_data(max_messages=max_messages)
+
+    await _show_dry_run_preview(message, state)
+
+
+async def _show_dry_run_preview(message: Message, state: FSMContext) -> None:
+    """🔍 Oldindan ko'rish — birinchi 3 ta xabarni ko'rsatadi, hech narsa yuklab olmaydi (3-taklif)."""
+    data = await state.get_data()
+    client = await telethon_service.get_user_client(message.from_user.id)
+    source_ref = data["source_id"]
+
+    preview_lines: list[str] = []
+    count = 0
+    async for msg in client.iter_messages(source_ref, min_id=data["range_from"] - 1, max_id=data["range_to"] + 1, limit=3, reverse=True):
+        count += 1
+        if msg.text and not msg.media:
+            snippet = (msg.text[:40] + "…") if len(msg.text) > 40 else msg.text
+            preview_lines.append(f"{count}. [📄 Matn] \"{snippet}\"")
+        elif msg.photo:
+            preview_lines.append(f"{count}. [🖼 Rasm{' + caption' if msg.text else ''}]" + (f' "{msg.text[:30]}…"' if msg.text else ""))
+        elif msg.video:
+            size_mb = round((msg.file.size or 0) / 1024 / 1024, 1) if msg.file else 0
+            preview_lines.append(f"{count}. [🎬 Video, {size_mb}MB]" + (" caption bor" if msg.text else " caption yo'q"))
+        else:
+            preview_lines.append(f"{count}. [📎 Fayl]")
+
+    total_estimate = data["max_messages"]
+    text = (
+        "🔍 Oldindan ko'rish (birinchi 3 ta):\n" + "\n".join(preview_lines) +
+        f"\n\nJami taxminan: {total_estimate} ta post"
+    )
+    await message.answer(text, reply_markup=dry_run_kb())
+    await state.set_state(ForwardingStates.dry_run_preview)
+
+
+@router.callback_query(ForwardingStates.dry_run_preview, F.data == "task:dryrun:retry")
+async def dry_run_retry(callback: CallbackQuery, state: FSMContext):
+    await callback.message.answer("📥 Manba kanal ID yoki username'ini yuboring:")
+    await state.set_state(ForwardingStates.waiting_source)
+    await callback.answer()
+
+
+@router.callback_query(ForwardingStates.dry_run_preview, F.data == "task:dryrun:accept")
+async def dry_run_accept(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    summary = (
+        "📋 Xulosa:\n"
+        f"Manba: {data['source']}\n"
+        f"Maqsad: {data['target']}\n"
+        f"Oraliq: {data['range_from']}–{data['range_to']} (max {data['max_messages']})\n"
+    )
+    await callback.message.answer(summary, reply_markup=confirm_cancel_kb("task:confirm:start"))
+    await state.set_state(ForwardingStates.confirm)
+    await callback.answer()
+
+
+@router.callback_query(ForwardingStates.confirm, F.data == "task:confirm:start")
+async def confirm_and_enqueue(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    task = await crud.create_task(
+        user_id=callback.from_user.id,
+        source_chat_id=data["source_id"],
+        target_chat_id=data["target_id"],
+        mode=data["mode"],
+        range_from=data["range_from"],
+        range_to=data["range_to"],
+        max_messages=data["max_messages"],
+    )
+    await queue_service.enqueue_forward_task(str(task.id))
+    await state.clear()
+
+    await callback.message.answer(
+        f"🚀 Jarayon boshlandi... (task #{str(task.id)[:4]})\n"
+        "Holatni /mytasks orqali kuzatishingiz mumkin."
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "common:cancel")
+async def cancel_task_creation(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.message.answer("❌ Bekor qilindi.")
+    await callback.answer()
+
+
+def _parse_chat_ref(raw: str) -> str | int:
+    raw = raw.strip()
+    if raw.lstrip("-").isdigit():
+        return int(raw)
+    return raw

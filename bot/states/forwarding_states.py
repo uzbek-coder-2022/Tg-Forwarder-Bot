@@ -1,0 +1,12 @@
+from aiogram.fsm.state import State, StatesGroup
+
+
+class ForwardingStates(StatesGroup):
+    waiting_source = State()
+    waiting_target = State()
+    waiting_mode = State()
+    waiting_range_from = State()
+    waiting_range_to = State()
+    waiting_max_messages = State()
+    dry_run_preview = State()  # 3-taklif
+    confirm = State()
