@@ -16,4 +16,4 @@ plan.md
 *.md
 .venv
 venv
-.idea
+.idea/
