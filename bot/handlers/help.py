@@ -53,9 +53,9 @@ async def cmd_admin_help(message: Message):
             "/admin → Guruhlar — har bir guruh yonida bot admin holati (✅/⚠️) ko'rsatiladi. "
             "Bot admin bo'lmasa, guruhga avtomatik ogohlantirish yuboriladi."
         ),
-        "\n🚫 Taqiqlangan kanallar\n",
+        "\n🚫 Taqiqlangan kanal/guruh\n",
         ExpandableBlockQuote(
-            "/admin → Taqiqlangan kanallar → ➕ Kanal qo'shish — ID kiritiladi (masalan shaxsiy "
+            "/admin → Taqiqlangan kanal/guruh → ➕ qo'shish — ID kiritiladi (masalan shaxsiy "
             "kanalingiz). Shu ro'yxatdagi kanaldan yoki unga hech kim (a'zo bo'lsa ham) "
             "ko'chirish qila olmaydi. 📃 Ro'yxat orqali istalgan vaqtda o'chirish mumkin."
         ),

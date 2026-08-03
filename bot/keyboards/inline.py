@@ -50,9 +50,18 @@ def task_control_kb(task_id: str, status: str) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def groups_list_kb(groups: list[tuple[int, str]]) -> InlineKeyboardMarkup:
+    """`groups` — (group_id, ko'rsatiladigan nom) juftliklari ro'yxati."""
+    builder = InlineKeyboardBuilder()
+    for group_id, label in groups:
+        builder.button(text=f"➖ {label}", callback_data=f"admin:groups:remove:{group_id}")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 def blocked_chats_menu_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="➕ Kanal qo'shish", callback_data="admin:blocked:add")
+    builder.button(text="➕ Kanal/guruh qo'shish", callback_data="admin:blocked:add")
     builder.button(text="📃 Ro'yxat / o'chirish", callback_data="admin:blocked:list")
     builder.adjust(1)
     return builder.as_markup()
@@ -68,7 +77,7 @@ def blocked_chats_list_kb(chats: list[tuple[int, str]]) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="👥 Adminlar", callback_data="admin:admins")
     builder.button(text="🏠 Guruhlar", callback_data="admin:groups")
-    builder.button(text="🚫 Taqiqlangan kanallar", callback_data="admin:blocked")
+    builder.button(text="🚫 Taqiqlangan kanal/guruh", callback_data="admin:blocked")
     builder.button(text="⚙️ Sozlamalar", callback_data="admin:settings")
     builder.button(text="🚫 Bloklash", callback_data="admin:ban")
     builder.button(text="📊 Statistika", callback_data="admin:stats")

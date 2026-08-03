@@ -158,10 +158,14 @@ user_id (PK), role(`super_admin`/`admin`), added_by, added_at
 ### `allowed_groups`
 group_id (PK), title, added_by, added_at, is_active
 
-### `blocked_chats` (taqiqlangan kanal/guruhlar — yangi taklif bo'yicha qo'shildi)
+> **Yangilanish:** `crud.remove_group()` va admin panelda 🏠 Guruhlar ro'yxatidagi har bir yozuv yonidagi `➖` tugmasi orqali guruhni ro'yxatdan olib tashlash endi to'liq ishlaydi — bu holatda o'sha guruh a'zolari botdan foydalana olmay qoladi (ilgari bu faqat rejalashtirilgan, kodda ulanmagan edi).
+
+### `blocked_chats` (taqiqlangan kanal **va guruhlar** — yangi taklif bo'yicha qo'shildi)
 chat_id (PK), title, reason, added_by, added_at
 
-> **Maqsad:** Admin (masalan botni ishga tushirgan shaxs) o'zining shaxsiy yoki himoyalangan kanalini bu ro'yxatga qo'shishi mumkin — shundan so'ng **hech kim**, hatto o'sha kanalga real a'zo bo'lsa ham, undan yoki unga ko'chirish/forward qila olmaydi. Tekshiruv ikki bosqichda amalga oshiriladi: (1) bot tomonida — manba/maqsad tanlash bosqichida (`forwarding.py`), foydalanuvchiga darhol xabar beriladi; (2) worker tomonida — `forward_service.run()` boshida, defense-in-depth sifatida (task yaratilgandan keyin admin bloklab qo'yishi mumkin bo'lgan holatlar uchun). Admin panelda `🚫 Taqiqlangan kanallar` bo'limi orqali qo'shish/ro'yxatni ko'rish/o'chirish mumkin.
+> **Muhim aniqlik:** `chat_id` Telegram'da kanal va guruh uchun bir xil formatda (`-100...`) bo'lgani sabab, bu jadval **ikkalasini ham** — kanalni ham, guruhni ham — bab-baravar qamrab oladi. Bloklashda "kanal" yoki "guruh" turini alohida belgilash shart emas, faqat `chat_id` yetarli.
+
+> **Maqsad:** Admin (masalan botni ishga tushirgan shaxs) o'zining shaxsiy yoki himoyalangan kanal/guruhini bu ro'yxatga qo'shishi mumkin — shundan so'ng **hech kim**, hatto o'sha kanal/guruhga real a'zo bo'lsa ham, undan yoki unga ko'chirish/forward qila olmaydi. Tekshiruv ikki bosqichda amalga oshiriladi: (1) bot tomonida — manba/maqsad tanlash bosqichida (`forwarding.py`), foydalanuvchiga darhol xabar beriladi; (2) worker tomonida — `forward_service.run()` boshida, defense-in-depth sifatida (task yaratilgandan keyin admin bloklab qo'yishi mumkin bo'lgan holatlar uchun). Admin panelda `🚫 Taqiqlangan kanal/guruh` bo'limi orqali qo'shish/ro'yxatni ko'rish/o'chirish mumkin.
 
 ### `bot_settings` (key-value, admin panel orqali dinamik o'zgaradi)
 `default_max_messages_per_task`, `max_concurrent_tasks_per_user`, `delay_between_messages_sec`, `max_tasks_per_day` va h.k.
@@ -284,8 +288,8 @@ async def _process_batch(messages: list[Message], target_client):
 
 Faqat `admins` jadvalidagilar uchun ko'rinadi:
 - 👥 Adminlar: qo'shish/o'chirish (faqat super_admin)
-- 🏠 Ruxsat etilgan guruhlar: qo'shish/o'chirish
-- 🚫 Taqiqlangan kanallar/guruhlar: qo'shish/o'chirish — bu ro'yxatdagi kanaldan/kanalga hech kim (hatto a'zo bo'lsa ham) ko'chira olmaydi. Asosiy maqsad: adminning shaxsiy/himoyalangan kanalini bot orqali ko'chirilishidan himoya qilish. Tekshiruv ikki bosqichda: bot tomonida (manba/maqsad tanlashda darhol) va worker tomonida (defense-in-depth, task ishga tushishidan oldin)
+- 🏠 Ruxsat etilgan guruhlar: qo'shish/o'chirish (o'chirish endi to'liq ishlaydi — `crud.remove_group()`)
+- 🚫 Taqiqlangan kanal/guruhlar: qo'shish/o'chirish — bu ro'yxatdagi kanal yoki guruhdan/ga hech kim (hatto a'zo bo'lsa ham) ko'chira olmaydi. `chat_id` universal bo'lgani sabab kanal va guruh farqlanmaydi. Asosiy maqsad: adminning shaxsiy/himoyalangan kanal yoki guruhini bot orqali ko'chirilishidan himoya qilish. Tekshiruv ikki bosqichda: bot tomonida (manba/maqsad tanlashda darhol) va worker tomonida (defense-in-depth, task ishga tushishidan oldin)
 - ⚙️ Global sozlamalar: max xabar/task, max parallel task, kechikish (sec), kunlik limit
 - 🚫 Foydalanuvchini bloklash/blokdan chiqarish
 - 📊 Statistika: umumiy foydalanuvchilar, faol tasklar, xatoliklar soni
@@ -576,6 +580,27 @@ LOG_DIR=./logs
 
 ## 10. Buyruqlar, inline va oddiy tugmalar xaritasi
 
+### 10.0 Komandalar menyusi — foydalanuvchi va admin uchun farqli (`BotCommandScope`)
+
+aiogram/Bot API'ning `set_my_commands(..., scope=...)` funksiyasi orqali "/" tugmasi
+bosilganda chiqadigan komandalar ro'yxati **rolga qarab farqlanadi**:
+
+- **`BotCommandScopeDefault()`** — barcha oddiy foydalanuvchilar uchun: `/start`, `/help`, `/mytasks`, `/delete_my_data`, `/cancel`
+- **`BotCommandScopeChat(chat_id=user_id)`** — faqat shu user_id uchun (adminlar): yuqoridagilar + `/admin`, `/admin_help`, `/setconfig`
+
+Oddiy foydalanuvchiga `/admin` komandasi **menyuda umuman ko'rinmaydi** (u baribir
+handler darajasida ham `_require_admin()` bilan himoyalangan — bu ikki qatlamli
+himoya: UI darajasida yashirish + amal darajasida tekshirish).
+
+Sinxronizatsiya uch holatda ishga tushadi:
+1. Bot ishga tushganda (`sync_all_admin_commands()` — barcha joriy adminlar uchun)
+2. Yangi admin qo'shilganda (`process_new_admin_id` handler ichida, darhol)
+3. Admin birinchi marta `/start` bosganda (agar u hali botga umuman yozmagan bo'lsa,
+   startup paytidagi sinxronizatsiya "chat topilmadi" xatosi bilan o'tkazib yuborgan bo'lishi mumkin — shu yerda tuzatiladi)
+
+`bot/utils/commands.py` — `DEFAULT_COMMANDS`, `ADMIN_ONLY_COMMANDS`, `set_default_commands()`,
+`set_admin_commands()`, `clear_admin_commands()` (admin olib tashlanganda), `sync_all_admin_commands()`.
+
 ### 10.1 Foydalanuvchi buyruqlari
 | Buyruq/Tugma | Vazifasi |
 |---|---|
@@ -596,8 +621,8 @@ LOG_DIR=./logs
 | `/admin` | Admin panelini ochadi (faqat ruxsat etilganlar uchun) |
 | `/admin_help` | Admin uchun to'liq qo'llanma |
 | `👥 Adminlar` → `➕ Admin qo'shish` | `user_id` so'raydi, tasdiqlaydi, `admins` jadvaliga yozadi |
-| `🏠 Guruhlar` → `📃 Ro'yxat` / `➖ O'chirish` | `allowed_groups` boshqaruvi, har biri yonida `✅/⚠️ Admin holati` |
-| `🚫 Taqiqlangan kanallar` → `➕ Kanal qo'shish` / `📃 Ro'yxat / o'chirish` | `blocked_chats` boshqaruvi — kanal ID va ixtiyoriy sabab kiritiladi, ro'yxatdan bir bosishda o'chiriladi |
+| `🏠 Guruhlar` → `📃 Ro'yxat` / `➖ O'chirish` | `allowed_groups` boshqaruvi, har biri yonida `✅/⚠️ Admin holati`; `➖` tugmasi guruhni ro'yxatdan olib tashlaydi (`crud.remove_group()`) |
+| `🚫 Taqiqlangan kanal/guruh` → `➕ Qo'shish` / `📃 Ro'yxat / o'chirish` | `blocked_chats` boshqaruvi — kanal yoki guruh ID va ixtiyoriy sabab kiritiladi, ro'yxatdan bir bosishda o'chiriladi. `chat_id` universal bo'lgani uchun kanal va guruh bir xil mexanizm bilan bloklanadi |
 | `⚙️ Sozlamalar` → har bir parametr alohida tugma | Qiymatni tahrirlash inline so'rov orqali |
 | `🚫 Bloklash` | `user_id` so'raydi → `is_banned=True` |
 | `📊 Statistika` | Umumiy son ko'rsatkichlari, grafik shart emas — matnli hisobot |
@@ -717,23 +742,28 @@ Bot:  ✅ 987654321 endi admin. U ham guruhlar/sozlamalarni boshqara oladi
       (lekin admin qo'sha olmaydi — bu faqat super_admin huquqi).
 ```
 
-**3-qadam — Guruh holatini tekshirish**
+**3-qadam — Guruh holatini tekshirish va kerak bo'lsa o'chirish**
 ```
 Siz:  [🏠 Guruhlar] → [📃 Ro'yxat]
-Bot:  1. "Mening Guruhim" — ✅ Admin — 45 a'zo
-      2. "Ikkinchi Guruh" — ⚠️ Admin emas — botni admin qiling!
+Bot:  🏠 Guruhlar (o'chirish uchun bosing):
+      • Mening Guruhim — ✅ Admin
+      • Ikkinchi Guruh — ⚠️ Admin emas
+      [➖ Mening Guruhim]  [➖ Ikkinchi Guruh]
+Siz:  [➖ Ikkinchi Guruh]
+Bot:  ✅ Guruh -100987654321 ruxsat etilganlar ro'yxatidan olib tashlandi.
+      Endi shu guruh a'zolari botdan foydalana olmaydi.
 ```
 
-**3A-qadam — Shaxsiy kanalni ko'chirilishdan himoya qilish**
+**3A-qadam — Shaxsiy kanal/guruhni ko'chirilishdan himoya qilish**
 ```
-Siz:  [🚫 Taqiqlangan kanallar] → [➕ Kanal qo'shish]
+Siz:  [🚫 Taqiqlangan kanal/guruh] → [➕ Qo'shish]
 Bot:  Taqiqlanadigan kanal/guruh ID sini yuboring (masalan -1001234567890):
 Siz:  -1001234567890
 Bot:  Sababini yozing (ixtiyoriy, o'tkazib yuborish uchun "-" yuboring):
 Siz:  Mening shaxsiy kanalim, ko'chirish taqiqlanadi
 Bot:  ✅ Kanal/guruh -1001234567890 taqiqlangan kanallar ro'yxatiga qo'shildi.
 ```
-Shundan so'ng hech bir foydalanuvchi (hatto o'sha kanalga a'zo bo'lsa ham) undan yoki unga ko'chirish qila olmaydi — task yaratish bosqichidayoq `🚫 Ushbu kanaldan ko'chirish taqiqlangan` xabari bilan to'xtatiladi.
+Shundan so'ng hech bir foydalanuvchi (hatto o'sha kanal/guruhga a'zo bo'lsa ham) undan yoki unga ko'chirish qila olmaydi — task yaratish bosqichidayoq `🚫 Ushbu kanaldan ko'chirish taqiqlangan` xabari bilan to'xtatiladi. `chat_id` universal bo'lgani uchun bu himoya kanal va guruh uchun bir xil ishlaydi — alohida "guruh turi" belgilash shart emas.
 
 **4-qadam — Global limitlarni o'zgartirish**
 ```
@@ -1175,7 +1205,8 @@ jobs:
 11. Startup reconciliation — `running` tasklarni Redis bilan solishtirib qayta navbatga qo'yish (6B.5)
 12. **`alert_service.py`** — adminlarga push-ogohlantirish, throttling bilan (6.4-bo'lim, 5-taklif)
 13. **`account_deletion_service.py`** — `/delete_my_data` to'liq oqimi (10.1-bo'lim, 2-taklif)
-14. Admin panel handlerlari (jumladan 📡 Navbat holati, 🚫 Taqiqlangan kanallar — `blocked_chats`)
+14. Admin panel handlerlari (jumladan 📡 Navbat holati, 🚫 Taqiqlangan kanal/guruh — `blocked_chats`, va 🏠 Guruhlar ro'yxatidan o'chirish — `crud.remove_group()`)
+14A. `bot/utils/commands.py` — `BotCommandScope` orqali admin/oddiy foydalanuvchi uchun farqli komandalar menyusi (10.0-bo'lim)
 15. `cleanup_service.py` + arq `cron_jobs` integratsiyasi (APScheduler ishlatilmaydi — yagona mexanizm, 7-taklif bo'yicha soddalashtirildi)
 16. **Lokal `telegram-bot-api` integratsiyasi** — `TelegramAPIServer.from_base(is_local=True)` sozlamasi, 2GB fayl chegarasi tekshiruvi `forward_service`da (15-bo'lim)
 17. **`bot/healthcheck.py`** — DB/Redis'ni haqiqatan tekshiruvchi Docker healthcheck (14.4-bo'lim, 6-taklif)

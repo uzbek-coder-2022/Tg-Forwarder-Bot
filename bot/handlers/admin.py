@@ -19,7 +19,8 @@ from bot.config import settings
 from bot.db import crud
 from bot.db.database import get_session
 from bot.db.models import AdminRole, AllowedGroup, ForwardTask, TaskStatus, User, UserCredentials
-from bot.keyboards.inline import admin_panel_kb, blocked_chats_list_kb, blocked_chats_menu_kb, confirm_cancel_kb
+from bot.keyboards.inline import admin_panel_kb, blocked_chats_list_kb, blocked_chats_menu_kb, confirm_cancel_kb, groups_list_kb
+from bot.utils.commands import set_admin_commands
 
 router = Router(name="admin")
 
@@ -62,6 +63,12 @@ async def process_new_admin_id(message: Message, state: FSMContext):
     new_admin_id = int(message.text)
     await crud.add_admin(new_admin_id, added_by=message.from_user.id, role=AdminRole.ADMIN)
     await state.clear()
+
+    try:
+        await set_admin_commands(message.bot, new_admin_id)
+    except Exception:  # noqa: BLE001 — yangi admin hali botga /start bosmagan bo'lishi mumkin
+        pass
+
     await message.answer(
         f"✅ {new_admin_id} endi admin. U ham guruhlar/sozlamalarni boshqara oladi "
         "(lekin admin qo'sha olmaydi — bu faqat super_admin huquqi)."
@@ -84,15 +91,35 @@ async def show_groups(callback: CallbackQuery):
         await callback.answer()
         return
 
+    pairs = [(g.group_id, g.title or str(g.group_id)) for g in groups]
     lines = []
     for g in groups:
         status = "✅ Admin" if g.bot_is_admin else "⚠️ Admin emas"
         lines.append(f"• {g.title or g.group_id} — {status}")
-    await callback.message.answer("🏠 Guruhlar:\n" + "\n".join(lines))
+    await callback.message.answer(
+        "🏠 Guruhlar (o'chirish uchun bosing):\n" + "\n".join(lines),
+        reply_markup=groups_list_kb(pairs),
+    )
     await callback.answer()
 
 
-# ---------- 🚫 Taqiqlangan kanallar ----------
+@router.callback_query(F.data.startswith("admin:groups:remove:"))
+async def remove_group(callback: CallbackQuery):
+    if not await _require_admin(callback):
+        return await callback.answer()
+    group_id = int(callback.data.split(":")[-1])
+    removed = await crud.remove_group(group_id)
+    if removed:
+        await callback.message.answer(
+            f"✅ Guruh {group_id} ruxsat etilganlar ro'yxatidan olib tashlandi. "
+            "Endi shu guruh a'zolari botdan foydalana olmaydi."
+        )
+    else:
+        await callback.message.answer("⚠️ Bu guruh ro'yxatda topilmadi (allaqachon o'chirilgan bo'lishi mumkin).")
+    await callback.answer()
+
+
+# ---------- 🚫 Taqiqlangan kanal va guruhlar ----------
 # (masalan admin o'zining shaxsiy kanalini bot orqali ko'chirilishidan himoya qilish uchun)
 
 @router.callback_query(F.data == "admin:blocked")
@@ -155,7 +182,7 @@ async def show_blocked_chats_list(callback: CallbackQuery):
     pairs = [(c.chat_id, c.title or str(c.chat_id)) for c in chats]
     lines = [f"• {c.title or c.chat_id}" + (f" — {c.reason}" if c.reason else "") for c in chats]
     await callback.message.answer(
-        "🚫 Taqiqlangan kanallar (o'chirish uchun bosing):\n" + "\n".join(lines),
+        "🚫 Taqiqlangan kanal/guruhlar (o'chirish uchun bosing):\n" + "\n".join(lines),
         reply_markup=blocked_chats_list_kb(pairs),
     )
     await callback.answer()

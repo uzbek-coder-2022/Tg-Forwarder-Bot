@@ -9,6 +9,7 @@ from bot.db import crud
 from bot.keyboards.inline import main_menu_kb
 from bot.keyboards.reply import main_reply_kb
 from bot.states.registration_states import RegistrationStates
+from bot.utils.commands import set_admin_commands
 
 router = Router(name="start")
 
@@ -22,6 +23,14 @@ ADMIN_REQUIRED_WARNING_TEXT = (
 @router.message(Command("start"))
 async def cmd_start(message: Message, state):
     user = await crud.get_or_create_user(message.from_user.id, message.from_user.username, message.from_user.full_name)
+
+    if await crud.is_admin(message.from_user.id):
+        # Admin birinchi marta /start bosayotgan bo'lishi mumkin — startup sinxronizatsiyasi
+        # o'sha paytda hali chat mavjud bo'lmagani sabab ishlamagan bo'lishi mumkin edi.
+        try:
+            await set_admin_commands(message.bot, message.from_user.id)
+        except Exception:  # noqa: BLE001
+            pass
 
     if not user.is_registered:
         await message.answer(

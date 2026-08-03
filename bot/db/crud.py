@@ -263,6 +263,17 @@ async def is_admin(user_id: int) -> bool:
         return admin is not None
 
 
+async def list_admin_ids() -> list[int]:
+    """SUPER_ADMIN_ID + `admins` jadvalidagi barcha ID'lar — bot komandalar menyusini sozlash uchun."""
+    from bot.config import settings as app_settings
+
+    async with get_session() as session:
+        result = await session.execute(select(Admin.user_id))
+        ids = {row[0] for row in result.all()}
+    ids.add(app_settings.SUPER_ADMIN_ID)
+    return list(ids)
+
+
 async def add_admin(user_id: int, added_by: int, role: AdminRole = AdminRole.ADMIN) -> None:
     async with get_session() as session:
         session.add(Admin(user_id=user_id, role=role, added_by=added_by))
@@ -284,6 +295,22 @@ async def upsert_group(group_id: int, title: str | None, bot_is_admin: bool, add
         else:
             group.title = title
             group.bot_is_admin = bot_is_admin
+
+
+async def remove_group(group_id: int) -> bool:
+    """Guruhni ruxsat etilganlar ro'yxatidan olib tashlaydi — shu guruh a'zolari endi botdan foydalana olmaydi."""
+    async with get_session() as session:
+        group = await session.get(AllowedGroup, group_id)
+        if group is None:
+            return False
+        await session.delete(group)
+        return True
+
+
+async def is_group_allowed(group_id: int) -> bool:
+    async with get_session() as session:
+        group = await session.get(AllowedGroup, group_id)
+        return bool(group and group.is_active)
 
 
 async def get_setting(key: str, default: str | None = None) -> str | None:

@@ -59,6 +59,14 @@ def _build_dispatcher() -> Dispatcher:
 async def _on_startup(bot: Bot) -> None:
     logger.info("Bot ishga tushmoqda...")
 
+    # Komandalar menyusi — adminlar uchun /admin, /admin_help, /setconfig alohida ko'rinadi
+    try:
+        from bot.utils.commands import sync_all_admin_commands
+
+        await sync_all_admin_commands(bot)
+    except Exception:  # noqa: BLE001
+        logger.exception("Komandalar menyusini sozlashda xatolik — davom etamiz")
+
     # Startup reconciliation — running tasklarni Redis bilan solishtirish (6B.5-bo'lim)
     try:
         from arq import create_pool
