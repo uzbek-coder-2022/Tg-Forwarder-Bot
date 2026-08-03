@@ -8,13 +8,13 @@ yozilmaydi — faqat shu handler ichida, RAM'da bir martalik ishlatiladi.
 from __future__ import annotations
 
 from aiogram import Router
-from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from loguru import logger
 from telethon.errors import (
+    PhoneCodeExpiredError,
     PhoneCodeInvalidError,
     PhoneNumberBannedError,
     PhoneNumberInvalidError,
@@ -44,7 +44,7 @@ async def process_api_id(message: Message, state: FSMContext):
         return
     await state.update_data(api_id=int(message.text))
     await _safe_delete(message)
-    await message.answer("✅ Qabul qilindi. Endi <b>API HASH</b> ni yuboring:", parse_mode=ParseMode.HTML)
+    await message.answer("✅ Qabul qilindi. Endi <b>API HASH</b> ni yuboring:")
     await state.set_state(RegistrationStates.waiting_api_hash)
 
 
@@ -123,6 +123,33 @@ async def process_code(message: Message, state: FSMContext):
     except PhoneCodeInvalidError:
         await message.answer("❌ Kod noto'g'ri. Qaytadan kiriting:")
         return
+    except PhoneCodeExpiredError:
+        # Kod muddati tugagan — yangi kod so'raymiz, foydalanuvchi qaytadan kiritmasin uchun
+        # to'liq /start dan boshlashini so'ramaymiz, shu yerning o'zida tiklaymiz.
+        try:
+            sent = await client.send_code_request(data["phone"])
+        except Exception:  # noqa: BLE001
+            logger.exception(f"user_id={message.from_user.id}: kodni qayta yuborishda xatolik")
+            await message.answer("❌ Kod muddati tugadi va uni qayta yuborib bo'lmadi. /start bilan qaytadan boshlang.")
+            _pending_clients.pop(message.from_user.id, None)
+            await state.clear()
+            return
+        await state.update_data(phone_code_hash=sent.phone_code_hash)
+        await message.answer("⏳ Kod muddati tugagan edi — yangi kod yuborildi. Iltimos, yangi kodni kiriting:")
+        return
+
+    # MUHIM XAVFSIZLIK TEKSHIRUVI: ba'zi chekka holatlarda (Telethon/Telegram tomonidagi
+    # o'zgaruvchan xatti-harakat) sign_in() 2FA talab qilinishiga qaramay istisno
+    # chiqarmasdan "muvaffaqiyatli" tugashi mumkin. Shu sababli bu yerda HAR DOIM
+    # is_user_authorized() orqali haqiqatan tizimga kirilganini tasdiqlaymiz — aks holda
+    # 2FA parolini so'raymiz. Bu holda 2FA so'ralmay yaroqsiz/yarim-avtorizatsiyalangan
+    # sessiya bazaga yozilib qolishining oldini oladi.
+    if not await client.is_user_authorized():
+        await message.answer(
+            "🔐 Sizda 2 bosqichli tasdiqlash (2FA) yoqilgan. Parolni kiriting:"
+        )
+        await state.set_state(RegistrationStates.waiting_2fa_password)
+        return
 
     await _finish_registration(message, state, client)
 
@@ -151,6 +178,18 @@ async def process_2fa_password(message: Message, state: FSMContext):
 
 
 async def _finish_registration(message: Message, state: FSMContext, client) -> None:
+    # Yakuniy himoya qatlami: har ikki yo'ldan (oddiy kod / 2FA) kelsa ham,
+    # sessiya haqiqatan avtorizatsiyadan o'tganini oxirgi marta tasdiqlaymiz —
+    # aks holda yaroqsiz sessiya bazaga yozilib, keyinchalik "session_revoked"
+    # xatosi bilan chalkash natija berishining oldini olamiz.
+    if not await client.is_user_authorized():
+        await message.answer(
+            "❌ Avtorizatsiya yakunlanmadi (sessiya tasdiqlanmadi). /start bilan qaytadan urinib ko'ring."
+        )
+        _pending_clients.pop(message.from_user.id, None)
+        await state.clear()
+        return
+
     data = await state.get_data()
     session_string = client.session.save()
     await crud.save_user_credentials(
@@ -163,6 +202,7 @@ async def _finish_registration(message: Message, state: FSMContext, client) -> N
     _pending_clients.pop(message.from_user.id, None)
     await state.clear()
 
+    await crud.log_activity(message.from_user.id, "user_registered")
     logger.info(f"user_id={message.from_user.id}: ro'yxatdan muvaffaqiyatli o'tdi")
     await message.answer(
         "🎉 Ro'yxatdan muvaffaqiyatli o'tdingiz! Endi vazifa yaratishingiz mumkin.",
