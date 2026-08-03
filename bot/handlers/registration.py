@@ -8,6 +8,7 @@ yozilmaydi — faqat shu handler ichida, RAM'da bir martalik ishlatiladi.
 from __future__ import annotations
 
 from aiogram import Router
+from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -43,7 +44,7 @@ async def process_api_id(message: Message, state: FSMContext):
         return
     await state.update_data(api_id=int(message.text))
     await _safe_delete(message)
-    await message.answer("✅ Qabul qilindi. Endi <b>API HASH</b> ni yuboring:")
+    await message.answer("✅ Qabul qilindi. Endi <b>API HASH</b> ni yuboring:", parse_mode=ParseMode.HTML)
     await state.set_state(RegistrationStates.waiting_api_hash)
 
 

@@ -37,7 +37,8 @@ async def cmd_start(message: Message, state):
             "👋 Xush kelibsiz!\n\n"
             "📱 Telegram API ma'lumotlaringiz kerak bo'ladi.\n"
             "my.telegram.org saytidan <b>api_id</b> va <b>api_hash</b> oling.\n\n"
-            "API ID ni yuboring:"
+            "API ID ni yuboring:",
+            parse_mode="HTML",
         )
         await state.set_state(RegistrationStates.waiting_api_id)
         return

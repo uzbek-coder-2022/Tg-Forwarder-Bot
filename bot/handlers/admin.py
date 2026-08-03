@@ -7,6 +7,7 @@ Har bir amal tasdiqlash bosqichi bilan (inline tugmalar).
 from __future__ import annotations
 
 from aiogram import F, Router
+from aiogram.enums import ParseMode
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -221,7 +222,7 @@ async def show_settings(callback: CallbackQuery):
         value = await crud.get_setting(key, default)
         lines.append(f"• <code>{key}</code> = {value}")
     lines.append("\nO'zgartirish uchun: <code>/setconfig KEY QIYMAT</code>")
-    await callback.message.answer("⚙️ Sozlamalar:\n" + "\n".join(lines))
+    await callback.message.answer("⚙️ Sozlamalar:\n" + "\n".join(lines), parse_mode=ParseMode.HTML)
     await callback.answer()
 
 
