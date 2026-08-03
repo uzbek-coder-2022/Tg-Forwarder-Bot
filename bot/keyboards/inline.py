@@ -74,6 +74,9 @@ def blocked_chats_list_kb(chats: list[tuple[int, str]]) -> InlineKeyboardMarkup:
         builder.button(text=f"❌ {label}", callback_data=f"admin:blocked:remove:{chat_id}")
     builder.adjust(1)
     return builder.as_markup()
+
+
+def admin_panel_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="👥 Adminlar", callback_data="admin:admins")
     builder.button(text="🏠 Guruhlar", callback_data="admin:groups")
