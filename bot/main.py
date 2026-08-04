@@ -56,6 +56,18 @@ def _build_dispatcher() -> Dispatcher:
     return dp
 
 
+async def _notify_super_admin(bot: Bot, text: str) -> None:
+    """Super adminga #notyf hashtag bilan xizmat xabarini yuborish (start/stop)."""
+    admin_id = getattr(settings, "SUPER_ADMIN_ID", None)
+    if not admin_id:
+        logger.warning("SUPER_ADMIN_ID sozlanmagan — start/stop bildirishnomasi yuborilmadi")
+        return
+    try:
+        await bot.send_message(admin_id, f"{text}\n\n#notyf")
+    except Exception:  # noqa: BLE001
+        logger.exception("Super adminga bildirishnoma yuborishda xatolik")
+
+
 async def _on_startup(bot: Bot) -> None:
     logger.info("Bot ishga tushmoqda...")
 
@@ -86,6 +98,14 @@ async def _on_startup(bot: Bot) -> None:
 
     logger.info("Bot muvaffaqiyatli ishga tushdi (polling rejimida).")
 
+    await _notify_super_admin(bot, "✅ Bot ishga tushdi.")
+
+
+async def _on_shutdown(bot: Bot) -> None:
+    logger.info("Bot to'xtatilmoqda...")
+
+    await _notify_super_admin(bot, "🛑 Bot to'xtatildi.")
+
 
 async def main() -> None:
     logger.add(f"{settings.LOG_DIR}/bot.log", level=settings.LOG_LEVEL, rotation="10 MB", retention="14 days")
@@ -93,6 +113,7 @@ async def main() -> None:
     bot = _build_bot()
     dp = _build_dispatcher()
     dp.startup.register(_on_startup)
+    dp.shutdown.register(_on_shutdown)
 
     await bot.delete_webhook(drop_pending_updates=True)  # webhook ishlatilmaydi — faqat polling
     await dp.start_polling(bot)
