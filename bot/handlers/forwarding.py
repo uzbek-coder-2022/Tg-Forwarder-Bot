@@ -201,6 +201,7 @@ async def dry_run_accept(callback: CallbackQuery, state: FSMContext):
 async def confirm_and_enqueue(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     hashtag = _build_hashtag(data.get("source_title", ""), data["source_id"])
+    await callback.message.answer(text=f"{data['source_id']} -> {data['target_id']}")
     task = await crud.create_task(
         user_id=callback.from_user.id,
         source_chat_id=data["source_id"],
