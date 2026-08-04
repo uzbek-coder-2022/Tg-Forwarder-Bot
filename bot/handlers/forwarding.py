@@ -4,6 +4,7 @@ from __future__ import annotations
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
+from telethon import utils  # <--- Shu qator qo'shildi
 
 from bot.config import settings
 from bot.db import crud
@@ -55,7 +56,13 @@ async def process_source(message: Message, state: FSMContext):
         await message.answer(f"⚠️ {exc}")
         return
 
-    await state.update_data(source=source, source_id=entity.id, source_title=_build_source_title(entity))
+    # O'ZGARTIRILGAN QISMI: entity.id o'rniga utils.get_peer_id(entity) ishlatildi
+    await state.update_data(
+        source=source,
+        source_id=utils.get_peer_id(entity),
+        source_title=_build_source_title(entity)
+    )
+
     await message.answer("✅ Siz ushbu kanalga a'zosiz, davom etamiz.\n\n📤 Endi maqsad kanal/guruhni yuboring:")
     await state.set_state(ForwardingStates.waiting_target)
 
@@ -91,7 +98,9 @@ async def process_target(message: Message, state: FSMContext):
         await message.answer(f"⚠️ {exc}")
         return
 
-    await state.update_data(target=target, target_id=entity.id)
+    # O'ZGARTIRILGAN QISMI: entity.id o'rniga utils.get_peer_id(entity) ishlatildi
+    await state.update_data(target=target, target_id=utils.get_peer_id(entity))
+
     await message.answer("Qanday oraliqda ko'chiramiz?", reply_markup=mode_selection_kb())
     await state.set_state(ForwardingStates.waiting_mode)
 
@@ -201,7 +210,7 @@ async def dry_run_accept(callback: CallbackQuery, state: FSMContext):
 async def confirm_and_enqueue(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     hashtag = _build_hashtag(data.get("source_title", ""), data["source_id"])
-    await callback.message.answer(text=f"{data['source_id']} -> {data['target_id']}")
+    # await callback.message.answer(text=f"{data['source_id']} -> {data['target_id']}")
     task = await crud.create_task(
         user_id=callback.from_user.id,
         source_chat_id=data["source_id"],
