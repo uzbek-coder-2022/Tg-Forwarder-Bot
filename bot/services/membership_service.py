@@ -30,11 +30,27 @@ async def check_target_write_access(client: TelegramClient, target_chat_id: int 
     """Maqsad kanal/guruhga yozish huquqi borligini tekshiradi."""
     try:
         entity = await client.get_entity(target_chat_id)
+
+        # O'zimizning huquqlarimizni va participant holatini tekshiramiz
         permissions = await client.get_permissions(entity)
 
-        # permissions None bo'lishi ehtimoliga qarshi xavfsizlik tekshiruvi
-        if not permissions or (
-                not getattr(permissions, 'post_messages', False) and not getattr(permissions, 'is_admin', False)):
+        is_admin_or_creator = False
+        if permissions:
+            # Agar admin yoki creator bo'lsa, ruxsat beramiz
+            if getattr(permissions, 'is_admin', False) or getattr(permissions, 'is_creator', False):
+                is_admin_or_creator = True
+            # Agar post yozish huquqi ochiq bo'lsa
+            elif getattr(permissions, 'post_messages', False):
+                is_admin_or_creator = True
+
+        # Agar yuqoridagilarning birortasi ham tasdiqlanmasa, yana bir marta participant statusini tekshiramiz
+        if not is_admin_or_creator:
+            me = await client.get_me()
+            participant = await client.get_permissions(entity, me)
+            if participant and (getattr(participant, 'is_admin', False) or getattr(participant, 'is_creator', False)):
+                is_admin_or_creator = True
+
+        if not is_admin_or_creator:
             raise NotAMemberError("Siz ushbu maqsad kanalga/guruhga xabar yozish huquqiga ega emassiz.")
 
     except (ChannelPrivateError, UsernameNotOccupiedError, ValueError) as exc:
