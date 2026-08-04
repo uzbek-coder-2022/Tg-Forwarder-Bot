@@ -10,7 +10,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import SQLEnum, BigInteger, Boolean, DateTime, Enum, ForeignKey, Integer, LargeBinary, String, Text, func
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, Integer, LargeBinary, String, Text, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -94,13 +94,13 @@ class ForwardTask(Base):
     source_title: Mapped[str | None] = mapped_column(String(255), nullable=True)  # atributsiya uchun
     hashtag: Mapped[str | None] = mapped_column(String(64), nullable=True)  # har bir postga qo'shiladigan hashtag
     mode: Mapped[TaskMode] = mapped_column(
-        SQLEnum(TaskMode, name="task_mode", values_callable=lambda obj: [e.value for e in obj])
+        Enum(TaskMode, name="task_mode", values_callable=lambda obj: [e.value for e in obj])
     )
     range_from: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     range_to: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     max_messages: Mapped[int] = mapped_column(Integer)
     status: Mapped[TaskStatus] = mapped_column(
-        SQLEnum(TaskStatus, name="task_status", values_callable=lambda obj: [e.value for e in obj]),
+        Enum(TaskStatus, name="task_status", values_callable=lambda obj: [e.value for e in obj]),
         default=TaskStatus.PENDING
     )
     processed_count: Mapped[int] = mapped_column(Integer, default=0)
