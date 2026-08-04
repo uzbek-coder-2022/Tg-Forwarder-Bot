@@ -16,23 +16,23 @@ from bot.utils.text_formatting import wrap_long_section
 router = Router(name="my_tasks")
 
 _STATUS_ICON = {
-    TaskStatus.PENDING: "⏳",
-    TaskStatus.RUNNING: "🚀",
-    TaskStatus.PAUSED: "⏸",
-    TaskStatus.COMPLETED: "✅",
-    TaskStatus.FAILED: "❌",
-    TaskStatus.INTERRUPTED: "⚠️",
-    TaskStatus.CANCELLED: "🚫",
+    "pending": "⏳",
+    "running": "🚀",
+    "paused": "⏸",
+    "completed": "✅",
+    "failed": "❌",
+    "interrupted": "⚠️",
+    "cancelled": "🚫",
 }
 
 _STATUS_LABEL = {
-    TaskStatus.PENDING: "Navbatda",
-    TaskStatus.RUNNING: "Bajarilmoqda",
-    TaskStatus.PAUSED: "To'xtatilgan",
-    TaskStatus.COMPLETED: "Yakunlandi",
-    TaskStatus.FAILED: "Xato",
-    TaskStatus.INTERRUPTED: "To'xtab qolgan",
-    TaskStatus.CANCELLED: "Bekor qilingan",
+    "pending": "Navbatda",
+    "running": "Bajarilmoqda",
+    "paused": "To'xtatilgan",
+    "completed": "Yakunlandi",
+    "failed": "Xato",
+    "interrupted": "To'xtab qolgan",
+    "cancelled": "Bekor qilingan",
 }
 
 
@@ -53,13 +53,18 @@ async def list_my_tasks(message: Message):
         return
 
     for idx, task in enumerate(tasks, start=1):
-        icon = _STATUS_ICON.get(task.status, "•")
-        label = _STATUS_LABEL.get(task.status, task.status.value)
+        # task.status xoh Enum bo'lsin, xoh string, uni .value orqali aniq stringga o'tkazamiz
+        status_str = task.status.value if hasattr(task.status, "value") else str(task.status)
+
+        icon = _STATUS_ICON.get(status_str, "•")
+        label = _STATUS_LABEL.get(status_str, status_str)
         short_id = str(task.id)[:4]
+
         line = f"{idx}️⃣ #{short_id} — {icon} {label} — {task.processed_count}/{task.max_messages}"
         if task.failure_reason:
             line += f" — sabab: {task.failure_reason}"
-        await message.answer(line, reply_markup=task_control_kb(str(task.id), task.status.value))
+
+        await message.answer(line, reply_markup=task_control_kb(str(task.id), status_str))
 
 
 @router.callback_query(F.data.startswith("task:pause:"))
