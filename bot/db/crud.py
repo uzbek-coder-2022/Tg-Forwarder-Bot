@@ -160,7 +160,7 @@ async def create_task(
             target_chat_id=target_chat_id,
             source_title=source_title,
             hashtag=hashtag,
-            mode=mode,
+            mode=mode.lower(),
             range_from=range_from,
             range_to=range_to,
             max_messages=max_messages,
