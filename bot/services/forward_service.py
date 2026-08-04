@@ -2,9 +2,13 @@
 Asosiy ko'chirish (forward) logikasi — worker ichida ishlaydi (bot process emas!).
 
 Uch xil xabar turi (plan.md 3.4-bo'lim):
-  a) Faqat matn         -> to'g'ridan-to'g'ri ko'chiriladi, hech narsa yuklanmaydi
-  b) Bitta media+caption -> native forward, cheklangan bo'lsa download->upload->delete
-  c) Albom (grouped_id)  -> buferlanadi, bitta guruh sifatida yuboriladi
+  a) Faqat matn         -> nusxa (copy) sifatida yuboriladi, atributsiya + hashtag qo'shiladi
+  b) Bitta media+caption -> yuklab olinadi, atributsiya + hashtag bilan qayta yuboriladi
+  c) Albom (grouped_id)  -> buferlanadi, bitta guruh sifatida, atributsiya birinchi elementga qo'shiladi
+
+Diqqat: bu yerda ATAYIN native Telegram forward (`forward_messages`) ISHLATILMAYDI —
+chunki native forward xabar matnini o'zgartirish (atributsiya/hashtag qo'shish) imkonini
+bermaydi. Shu sabab har bir xabar "nusxa" (copy) sifatida — yangi post qilib yuboriladi.
 
 Qo'shimcha:
   - Canary (4-taklif): birinchi xabar/albom haqiqatan yuboriladi, xato bo'lsa task
@@ -31,6 +35,7 @@ from bot.services import telethon_service
 from bot.services.telethon_service import SessionInvalidError
 
 MAX_ACCEPTABLE_FLOOD_WAIT = 30 * 60  # 30 daqiqadan uzoq FloodWait bo'lsa, task pauza qilinadi
+DEFAULT_HASHTAG = "#manba"
 
 
 class FileTooLargeError(Exception):
@@ -55,6 +60,16 @@ class _RunContext:
     errors: list[str] = field(default_factory=list)
 
 
+def _build_footer(task: ForwardTask) -> str:
+    """
+    Har bir ko'chirilgan postga qo'shiladigan atributsiya + hashtag qatori.
+    Kimga tegishli ekanini ko'rsatadi va bitta hashtag qo'shadi.
+    """
+    source = task.source_title or str(task.source_chat_id)
+    hashtag = task.hashtag or DEFAULT_HASHTAG
+    return f"\n\n📤 Manba: {source}\n{hashtag}"
+
+
 def _get_message_ids(task: ForwardTask) -> list[int] | range:
     if task.mode.value == "id_range":
         return range(task.range_from, task.range_to + 1)
@@ -63,25 +78,19 @@ def _get_message_ids(task: ForwardTask) -> list[int] | range:
 
 
 async def _send_text(ctx: _RunContext, message: Message) -> None:
-    """a) Faqat matnli xabar — hech narsa yuklab olinmaydi."""
+    """a) Faqat matnli xabar — nusxa sifatida, atributsiya+hashtag bilan yuboriladi."""
+    footer = _build_footer(ctx.task)
     await ctx.source_client.send_message(
-        ctx.target_chat_id, message.text, formatting_entities=message.entities
+        ctx.target_chat_id, (message.text or "") + footer, formatting_entities=message.entities
     )
 
 
-async def _forward_or_fallback(ctx: _RunContext, messages: list[Message]) -> None:
-    """b/c) Native forward, cheklangan bo'lsa download->upload->delete fallback."""
-    ids = [m.id for m in messages]
-    try:
-        await ctx.source_client.forward_messages(ctx.target_chat_id, ids, from_peer=messages[0].peer_id)
-        return
-    except (ChatWriteForbiddenError, ChannelPrivateError):
-        raise
-    except Exception as exc:  # noqa: BLE001 — forward cheklangan bo'lishi mumkin, fallback sinaymiz
-        logger.info(f"Native forward ishlamadi ({type(exc).__name__}), download->upload fallback")
-
+async def _copy_media(ctx: _RunContext, messages: list[Message]) -> None:
+    """b/c) Har doim yuklab olib, atributsiya+hashtag bilan nusxa sifatida qayta yuboradi."""
     file_paths: list[str] = []
-    caption = messages[0].text or ""
+    original_caption = messages[0].text or ""
+    caption = original_caption + _build_footer(ctx.task)
+
     try:
         for msg in messages:
             if not msg.media:
@@ -115,11 +124,11 @@ async def _process_single(ctx: _RunContext, message: Message) -> None:
     if message.text and not message.media:
         await _send_text(ctx, message)
     else:
-        await _forward_or_fallback(ctx, [message])
+        await _copy_media(ctx, [message])
 
 
 async def _process_batch(ctx: _RunContext, messages: list[Message]) -> None:
-    await _forward_or_fallback(ctx, messages)
+    await _copy_media(ctx, messages)
 
 
 async def run(task: ForwardTask, redis=None) -> TaskResult:

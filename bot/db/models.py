@@ -91,6 +91,8 @@ class ForwardTask(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
     source_chat_id: Mapped[int] = mapped_column(BigInteger)
     target_chat_id: Mapped[int] = mapped_column(BigInteger)
+    source_title: Mapped[str | None] = mapped_column(String(255), nullable=True)  # atributsiya uchun
+    hashtag: Mapped[str | None] = mapped_column(String(64), nullable=True)  # har bir postga qo'shiladigan hashtag
     mode: Mapped[TaskMode] = mapped_column(Enum(TaskMode, name="task_mode"))
     range_from: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     range_to: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -171,3 +173,20 @@ class BotSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class ActivityLog(Base):
+    """
+    Faoliyat jurnali — "kim nima qilayotganini kuzatish" uchun.
+
+    Har bir muhim amal (task yaratish, admin amallari, /delete_my_data va h.k.)
+    shu yerga yoziladi. Admin panelda `📜 Faoliyat jurnali` orqali ko'riladi.
+    """
+
+    __tablename__ = "activity_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    action: Mapped[str] = mapped_column(String(64))  # masalan: "task_created", "admin_added", "chat_blocked"
+    details: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

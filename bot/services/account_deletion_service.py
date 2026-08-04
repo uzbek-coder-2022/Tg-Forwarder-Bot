@@ -24,6 +24,7 @@ async def delete_user_account(user_id: int) -> None:
 
     # 2) Bazadan butunlay o'chiramiz
     await crud.delete_all_user_data(user_id)
+    await crud.log_activity(user_id, "account_deleted")
 
     # 3) Audit log — user_id'siz, faqat shaffoflik uchun (GDPR-uslubida)
     logger.info(f"[AUDIT] Foydalanuvchi o'z ma'lumotlarini o'chirdi. Sana: {datetime.now(timezone.utc).isoformat()}")

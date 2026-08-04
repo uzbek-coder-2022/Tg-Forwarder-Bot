@@ -2,7 +2,6 @@
 Inline tugmalar — callback_data izchil struktura bilan: `namespace:action:id` (10-bo'lim).
 """
 from __future__ import annotations
-
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
@@ -50,11 +49,13 @@ def task_control_kb(task_id: str, status: str) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def groups_list_kb(groups: list[tuple[int, str]]) -> InlineKeyboardMarkup:
-    """`groups` — (group_id, ko'rsatiladigan nom) juftliklari ro'yxati."""
+def groups_list_kb(groups: list[tuple[int, str, bool]]) -> InlineKeyboardMarkup:
+    """`groups` — (group_id, ko'rsatiladigan nom, is_active) uchtaliklari ro'yxati."""
     builder = InlineKeyboardBuilder()
-    for group_id, label in groups:
-        builder.button(text=f"➖ {label}", callback_data=f"admin:groups:remove:{group_id}")
+    for group_id, label, is_active in groups:
+        toggle_text = f"⛔ Faolsizlantirish: {label}" if is_active else f"✅ Faollashtirish: {label}"
+        builder.button(text=toggle_text, callback_data=f"admin:groups:toggle:{group_id}")
+        builder.button(text=f"🗑 O'chirish: {label}", callback_data=f"admin:groups:remove:{group_id}")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -85,5 +86,6 @@ def admin_panel_kb() -> InlineKeyboardMarkup:
     builder.button(text="🚫 Bloklash", callback_data="admin:ban")
     builder.button(text="📊 Statistika", callback_data="admin:stats")
     builder.button(text="📡 Navbat holati", callback_data="admin:queue")
+    builder.button(text="📜 Faoliyat jurnali", callback_data="admin:activity")
     builder.adjust(2)
     return builder.as_markup()

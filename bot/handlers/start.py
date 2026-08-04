@@ -8,6 +8,7 @@ from aiogram.types import ChatMemberUpdated, Message
 from bot.db import crud
 from bot.keyboards.inline import main_menu_kb
 from bot.keyboards.reply import main_reply_kb
+from bot.services import alert_service
 from bot.states.registration_states import RegistrationStates
 from bot.utils.commands import set_admin_commands
 
@@ -56,7 +57,7 @@ async def on_bot_added_to_chat(event: ChatMemberUpdated, bot: Bot):
     member = await bot.get_chat_member(event.chat.id, bot.id)
     is_admin = member.status == "administrator"
 
-    await crud.upsert_group(
+    is_new_group = await crud.upsert_group(
         group_id=event.chat.id,
         title=event.chat.title,
         bot_is_admin=is_admin,
@@ -64,7 +65,21 @@ async def on_bot_added_to_chat(event: ChatMemberUpdated, bot: Bot):
     )
 
     if not is_admin:
-        await bot.send_message(event.chat.id, ADMIN_REQUIRED_WARNING_TEXT)
+        await bot.send_message(event.chat.id, ADMIN_REQUIRED_WARNING_TEXT, parse_mode="HTML")
+
+    if is_new_group:
+        # Yangi guruh hali FAOLLASHTIRILMAGAN — a'zolari botdan foydalana olmaydi,
+        # shu sabab super admin/adminlarga darhol xabar beriladi.
+        await alert_service.notify(
+            bot,
+            event_type=f"new_group_{event.chat.id}",
+            text=(
+                f"🆕 Bot yangi guruhga qo'shildi: \"{event.chat.title}\" (ID: {event.chat.id}).\n"
+                "Bu guruh hali FAOLLASHTIRILMAGAN — a'zolari botdan foydalana olmaydi. "
+                "Faollashtirish uchun: /admin → 🏠 Guruhlar."
+            ),
+            severity="warning",
+        )
 
 
 @router.my_chat_member(F.new_chat_member.status.in_({"left", "kicked", "member"}))
@@ -80,4 +95,4 @@ async def on_bot_status_changed(event: ChatMemberUpdated, bot: Bot):
         is_admin = member.status == "administrator"
         await crud.upsert_group(event.chat.id, event.chat.title, bot_is_admin=is_admin)
         if not is_admin:
-            await bot.send_message(event.chat.id, ADMIN_REQUIRED_WARNING_TEXT)
+            await bot.send_message(event.chat.id, ADMIN_REQUIRED_WARNING_TEXT, parse_mode="HTML")

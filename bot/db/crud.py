@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 
 from bot.db.database import get_session
 from bot.db.models import (
+    ActivityLog,
     Admin,
     AdminRole,
     AllowedGroup,
@@ -149,12 +150,16 @@ async def create_task(
     range_from: int | None,
     range_to: int | None,
     max_messages: int,
+    source_title: str | None = None,
+    hashtag: str | None = None,
 ) -> ForwardTask:
     async with get_session() as session:
         task = ForwardTask(
             user_id=user_id,
             source_chat_id=source_chat_id,
             target_chat_id=target_chat_id,
+            source_title=source_title,
+            hashtag=hashtag,
             mode=mode,
             range_from=range_from,
             range_to=range_to,
@@ -286,15 +291,53 @@ async def remove_admin(user_id: int) -> None:
             await session.delete(admin)
 
 
-async def upsert_group(group_id: int, title: str | None, bot_is_admin: bool, added_by: int | None = None) -> None:
+async def upsert_group(group_id: int, title: str | None, bot_is_admin: bool, added_by: int | None = None) -> bool:
+    """
+    MUHIM: yangi guruh yozuvi yaratilganda `is_active=False` bilan boshlanadi —
+    ya'ni bot biror guruhga qo'shilishi bilan o'sha guruh AVTOMATIK ravishda
+    "ruxsat etilgan" bo'lib qolmaydi. Uni faollashtirish faqat super admin/admin
+    tomonidan admin panel orqali ongli ravishda amalga oshiriladi (`set_group_active`).
+    Mavjud guruh uchun esa faqat `title`/`bot_is_admin` yangilanadi, `is_active`
+    holati o'zgartirilmaydi (allaqachon faollashtirilgan bo'lsa — faol qoladi).
+
+    Qaytadi: `True` — agar bu YANGI guruh bo'lsa (birinchi marta qo'shilsa),
+    `False` — agar guruh allaqachon mavjud bo'lib, faqat yangilangan bo'lsa.
+    """
     async with get_session() as session:
         group = await session.get(AllowedGroup, group_id)
         if group is None:
-            group = AllowedGroup(group_id=group_id, title=title, bot_is_admin=bot_is_admin, added_by=added_by)
+            group = AllowedGroup(
+                group_id=group_id, title=title, bot_is_admin=bot_is_admin, added_by=added_by, is_active=False
+            )
             session.add(group)
+            return True
         else:
             group.title = title
             group.bot_is_admin = bot_is_admin
+            return False
+
+
+async def set_group_active(group_id: int, active: bool) -> bool:
+    """Super admin/admin tomonidan guruhni ongli ravishda faollashtirish/faolsizlantirish."""
+    async with get_session() as session:
+        group = await session.get(AllowedGroup, group_id)
+        if group is None:
+            return False
+        group.is_active = active
+        return True
+
+
+async def list_active_group_ids() -> list[int]:
+    """Faqat faollashtirilgan (super admin tasdiqlagan) guruhlar ID'lari."""
+    async with get_session() as session:
+        result = await session.execute(select(AllowedGroup.group_id).where(AllowedGroup.is_active == True))  # noqa: E712
+        return [row[0] for row in result.all()]
+
+
+async def list_all_groups() -> list[AllowedGroup]:
+    async with get_session() as session:
+        result = await session.execute(select(AllowedGroup).order_by(AllowedGroup.added_at.desc()))
+        return list(result.scalars().all())
 
 
 async def remove_group(group_id: int) -> bool:
@@ -326,3 +369,19 @@ async def set_setting(key: str, value: str) -> None:
             session.add(BotSetting(key=key, value=value))
         else:
             setting.value = value
+
+
+# ---------- Faoliyat jurnali ("kim nima qilayotganini kuzatish") ----------
+
+async def log_activity(user_id: int, action: str, details: str | None = None) -> None:
+    """Har bir muhim amal shu yerga yoziladi — admin panelda ko'riladi."""
+    async with get_session() as session:
+        session.add(ActivityLog(user_id=user_id, action=action, details=details))
+
+
+async def get_recent_activity(limit: int = 20) -> list[ActivityLog]:
+    async with get_session() as session:
+        result = await session.execute(
+            select(ActivityLog).order_by(ActivityLog.created_at.desc()).limit(limit)
+        )
+        return list(result.scalars().all())

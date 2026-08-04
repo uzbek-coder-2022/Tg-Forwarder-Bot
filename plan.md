@@ -142,6 +142,8 @@ telegram-forwarder-bot/
 | user_id (FK) | bigint | |
 | source_chat_id | bigint | |
 | target_chat_id | bigint | |
+| source_title | string (nullable) | Atributsiya uchun — task yaratilganda bir marta hisoblanadi (`@username` yoki kanal sarlavhasi) |
+| hashtag | string (nullable) | Har bir postga qo'shiladigan bitta hashtag — `source_title`dan avtomatik generatsiya qilinadi |
 | mode | enum(`id_range`, `interval`) | Foydalanuvchi tanlagan usul |
 | range_from, range_to | bigint | ID oralig'i (agar id_range) |
 | max_messages | int | Ushbu task uchun limit (global limitdan oshmasligi tekshiriladi) |
@@ -149,16 +151,23 @@ telegram-forwarder-bot/
 | processed_count | int | |
 | created_at, finished_at | timestamptz | |
 
+> **Atributsiya va hashtag (foydalanuvchi talabi bo'yicha qo'shildi):** Har bir ko'chirilgan post oxiriga `📤 Manba: <source_title>` va `<hashtag>` avtomatik qo'shiladi. Shu sabab native Telegram forward endi ishlatilmaydi — barcha xabarlar "nusxa" (copy) sifatida yuboriladi (batafsil: 3.4-bo'lim).
+
 ### `forward_logs`
 task_id (FK), message_id, status(`ok`/`skipped`/`error`), error_text, created_at
+
+### `activity_logs` ("kim nima qilayotganini kuzatish" — yangi talab bo'yicha qo'shildi)
+id (PK), user_id, action (masalan `task_created`, `admin_added`, `chat_blocked`, `user_banned`, `config_changed`, `account_deleted`, `user_registered`), details (matn, ixtiyoriy), created_at
+
+> **Maqsad:** Admin panelda `📜 Faoliyat jurnali` bo'limi orqali so'nggi 20 ta muhim amal (kim, qachon, nima qilgani) ko'riladi. `crud.log_activity()` funksiyasi orqali quyidagi joylarda yoziladi: ro'yxatdan o'tish yakunlanganda, task yaratilganda, admin qo'shilganda, guruh/kanal bloklanganda-blokdan chiqarilganda, foydalanuvchi bloklanganda, sozlama o'zgartirilganda, `/delete_my_data` bajarilganda.
 
 ### `admins`
 user_id (PK), role(`super_admin`/`admin`), added_by, added_at
 
 ### `allowed_groups`
-group_id (PK), title, added_by, added_at, is_active
+group_id (PK), title, bot_is_admin, is_active, added_by, added_at
 
-> **Yangilanish:** `crud.remove_group()` va admin panelda 🏠 Guruhlar ro'yxatidagi har bir yozuv yonidagi `➖` tugmasi orqali guruhni ro'yxatdan olib tashlash endi to'liq ishlaydi — bu holatda o'sha guruh a'zolari botdan foydalana olmay qoladi (ilgari bu faqat rejalashtirilgan, kodda ulanmagan edi).
+> **`is_active` — eng muhim ustun (3.1-bo'limga qarang):** guruh birinchi marta qo'shilganda har doim `False` bilan boshlanadi (kutilmoqda), faqat super admin/admin ongli ravishda faollashtirsagina (`crud.set_group_active(group_id, True)`) o'sha guruh a'zolari botdan foydalana oladi. `crud.remove_group()` guruhni butunlay o'chiradi (qayta qo'shilsa, yana `is_active=False`dan boshlaydi); `admin panel`da 🏠 Guruhlar bo'limida har bir guruh yonida `✅ Faollashtirish`/`⛔ Faolsizlantirish` va `🗑 O'chirish` tugmalari bor.
 
 ### `blocked_chats` (taqiqlangan kanal **va guruhlar** — yangi taklif bo'yicha qo'shildi)
 chat_id (PK), title, reason, added_by, added_at
@@ -177,10 +186,24 @@ chat_id (PK), title, reason, added_by, added_at
 ## 3. Foydalanuvchi oqimi (User flow)
 
 ### 3.1 Kirish va ruxsat tekshiruvi
-1. `/start` → bot foydalanuvchi ruxsat etilgan guruh(lar)ga a'zoligini tekshiradi (`get_chat_member`).
-2. A'zo bo'lmasa — rad javobi + guruhga qo'shilish havolasi.
-3. A'zo bo'lsa va ro'yxatdan o'tmagan bo'lsa → ro'yxatdan o'tish (registratsiya) FSM boshlanadi.
-4. Ro'yxatdan o'tgan bo'lsa → asosiy menyu (inline tugmalar bilan).
+
+> ⚠️ **Qat'iy talab (foydalanuvchi tomonidan aniq belgilangan):** bot **FAQAT** super admin tomonidan **ongli ravishda faollashtirilgan** guruh a'zolari uchun ishlaydi. Hali birorta guruh faollashtirilmagan bo'lsa — botdan **faqat super admin** (va admin panel orqali qo'shilgan boshqa adminlar) foydalana oladi, **boshqa hech kim emas**.
+
+**Amalga oshirilishi — `AccessControlMiddleware` (barcha update'larni qamrab oluvchi outer middleware, eng birinchi ishlaydi):**
+1. Bloklangan foydalanuvchi — har doim rad etiladi.
+2. Admin (super_admin yoki `admins` jadvalidagi) — har doim ruxsat, guruh talab qilinmaydi.
+3. Oddiy foydalanuvchi — `allowed_groups` jadvalidan **faqat `is_active=True`** bo'lgan guruhlar ro'yxati olinadi:
+   - Agar bunday guruh **umuman yo'q** bo'lsa → rad etiladi ("bot hozircha faqat super admin uchun ishlaydi")
+   - Agar bo'lsa → `bot.get_chat_member(group_id, user_id)` orqali foydalanuvchi kamida bitta faol guruhga a'zoligi tekshiriladi (`member`/`administrator`/`creator` statuslari qabul qilinadi); a'zo bo'lmasa rad etiladi
+4. A'zolik tekshiruvi natijasi **5 daqiqaga keshlanadi** (`cachetools.TTLCache`, user_id bo'yicha) — har bir xabarda Telegram API'ga qayta so'rov yubormaslik uchun
+
+> **MUHIM xavfsizlik qarori — guruhlar avtomatik faollashtirilmaydi:** Bot biror guruhga qo'shilganda (`my_chat_member` hodisasi, 6A-bo'lim), o'sha guruh `allowed_groups` jadvaliga **`is_active=False`** (kutilmoqda) holatida yoziladi — ya'ni **hech kim** (hatto guruh a'zolari ham) bot orqali darhol ishlay olmaydi. Guruhni **faollashtirish faqat admin panel orqali, super admin/adminning ongli qarori bilan** amalga oshiriladi (`🏠 Guruhlar` → `✅ Faollashtirish`). Bu talab bo'lmasa, istalgan kishi botni o'zining istalgan guruhiga qo'shib, o'sha guruh a'zolarini avtomatik ruxsat etilganlar qatoriga kiritib qo'yishi mumkin edi — bu xavfsizlik teshigi endi yopilgan.
+>
+> Yangi guruh qo'shilganda super admin/adminlarga **avtomatik push-alert** yuboriladi ("🆕 Bot yangi guruhga qo'shildi ... hali faollashtirilmagan"), shunda ular buni unutib qo'ymaydi (6.4-bo'limdagi `alert_service` orqali).
+
+5. A'zo bo'lmasa — rad javobi (guruhga qo'shilish taklifi bilan; hozircha aniq havola ko'rsatilmaydi, admin bilan bog'lanish tavsiya etiladi).
+6. A'zo bo'lsa va ro'yxatdan o'tmagan bo'lsa → ro'yxatdan o'tish (registratsiya) FSM boshlanadi.
+7. Ro'yxatdan o'tgan bo'lsa → asosiy menyu (inline tugmalar bilan).
 
 ### 3.2 Ro'yxatdan o'tish (faqat birinchi marta)
 Ketma-ket (FSM state'lar bilan) so'raladi:
@@ -192,6 +215,10 @@ Ketma-ket (FSM state'lar bilan) so'raladi:
 6. `client.sign_in()` muvaffaqiyatli bo'lsa → `StringSession` shifrlanadi va bazaga yoziladi, 2FA parol darhol xotiradan tashlanadi
 
 **Xavfsizlik qoidasi:** Har bir qadamda foydalanuvchi yuborgan maxfiy xabar (api_hash, telefon, kod, 2FA parol) bot tomonidan o'qib olingandan so'ng **darhol `message.delete()` orqali chatdan o'chiriladi** — hech qanday maxfiy ma'lumot chat tarixida (bot UI'da) qolmaydi. Xatolik (noto'g'ri kod va h.k.) holatida ham xabar avval o'chiriladi, keyin xato ko'rsatiladi. 2FA parol esa bundan tashqari **bazaga umuman yozilmaydi** (2-bo'limdagi eslatmaga qarang) — sessiya keyinchalik bekor bo'lib qolsa, foydalanuvchidan qaytadan so'raladi.
+
+**Aniqlangan xatoliklar va tuzatilishi (real testlashda topilgan):**
+- `PhoneCodeExpiredError` — kod muddati tugagan holat alohida ushlanadi: bot foydalanuvchini `/start`ga qaytarmasdan, avtomatik yangi kod so'raydi (`send_code_request` qayta chaqiriladi) va shu yerning o'zida davom etadi.
+- **2FA "chalkash o'tkazib yuborilishi"** — ba'zi chekka holatlarda `sign_in()` 2FA talab qilinishiga qaramay istisno chiqarmasdan tugashi mumkin edi, natijada bot 2FA so'ramasdan "ro'yxatdan o'tdingiz" deb yozib, aslida yarim-avtorizatsiyalangan (ishlamaydigan) sessiyani bazaga saqlab qo'yishi mumkin edi. Tuzatish: kod bilan sign-in dan so'ng **har doim** `await client.is_user_authorized()` orqali haqiqatan tasdiqlanganini tekshirish qo'shildi — ikki qatlamda (kod qabul qilingandan keyin darhol, va `_finish_registration()` ichida yakuniy qo'riqchi sifatida). Agar hali avtorizatsiya bo'lmasa, 2FA parol so'raladi; sessiya faqat to'liq tasdiqlangandan keyingina bazaga yoziladi.
 
 ### 3.3 Yangi ko'chirish vazifasi
 1. "➕ Yangi vazifa" tugmasi
@@ -224,62 +251,64 @@ Bu ikki bosqichli tekshiruv (dry-run + canary) birgalikda foydalanuvchini ham **
 
 ### 3.4 Ko'chirish jarayoni (`forward_service`)
 
+> ⚠️ **Muhim yangilanish (foydalanuvchi talabi bo'yicha):** native Telegram forward (`forward_messages`) **endi umuman ishlatilmaydi**. Sabab: har bir ko'chirilgan post oxiriga **kimga tegishli ekanini ko'rsatuvchi atributsiya qatori va bitta hashtag** avtomatik qo'shilishi kerak (masalan `📤 Manba: @kanal_nomi` + `#kanalnomi`), lekin native forward xabar matni/caption'ini o'zgartirish imkonini bermaydi (Telegram bu holatda faqat original matnni "Forwarded from" belgisi bilan ko'rsatadi). Shu sabab **har bir xabar (matn ham, media ham, albom ham) har doim "nusxa" (copy) sifatida — yangi post qilib** yuboriladi, avval native forward sinalmaydi.
+
 Ko'chirish uch xil xabar turi uchun **alohida-alohida, aniq belgilangan** mantiq bo'yicha ishlaydi:
 
 **a) Faqat matnli xabar (media yo'q)**
-- Hech qanday yuklab olish/qayta yuklash kerak emas — matn **to'g'ridan-to'g'ri, o'zgarishsiz** yuboriladi (`send_message` yoki native `forward_messages`, agar forward cheklanmagan bo'lsa)
-- Matnning formatlash (bold/italic/link/entity) o'zgarishsiz saqlanadi (Telethon `message.text` + `message.entities` birga uzatiladi)
+- Matn `send_message` orqali **nusxa sifatida** yuboriladi, formatlash (bold/italic/link/entity) saqlanadi (Telethon `message.entities` uzatiladi)
+- Oxiriga atributsiya+hashtag qatori qo'shiladi (quyida 3.4.1-band)
 
 **b) Bitta media (rasm/video/fayl) + izoh (caption)**
-- Avval native forward sinaladi; cheklangan bo'lsa — download → upload, caption **aynan o'sha xabardagi** matn bilan birga yuboriladi (12.5-bandda ko'rsatilganidek `send_file(..., caption=message.text)`)
+- Fayl har doim yuklab olinadi (native forward sinalmaydi) va caption = original caption + atributsiya+hashtag bilan qayta yuboriladi
 
 **c) Media guruh / albom (bir nechta fayl bitta post sifatida — `grouped_id` bilan bog'langan xabarlar)**
-Bu holat original skriptdagi eng zaif nuqta edi — har bir fayl alohida-alohida, ketma-ket xabar sifatida yuborilib, manbadagi "albom" ko'rinishi yo'qolib ketardi. Yangi arxitekturada:
 1. `iter_messages` davomida bir xil `grouped_id`ga ega xabarlar **yig'ib olinadi** (buferga to'planadi, chunki Telethon ularni alohida-alohida `Message` obyekti sifatida qaytaradi)
-2. Guruh to'liq yig'ilgach (keyingi xabarning `grouped_id`si boshqacha yoki oxiriga yetilgach) — **bitta operatsiya** sifatida ishlov beriladi:
-   - Native forward mumkin bo'lsa: `client.forward_messages(target, [barcha xabar ID'lari])` — Telethon albomni **bitta chaqiruvda, guruh holicha** forward qiladi
-   - Cheklangan bo'lsa: barcha fayllar bitta task-papkasiga yuklab olinadi, so'ng `client.send_file(target, [fayllar ro'yxati], caption=..., album=True)` orqali **bitta albom sifatida** qayta yuboriladi (aiogram tomonida bot API orqali yuborilsa — `send_media_group`)
-   - **Caption faqat albomning birinchi elementida** saqlanadi (Telegram albom mantig'iga mos) — manbadagi qaysi xabarda caption bo'lgan bo'lsa, aynan o'sha joyga qo'yiladi
-3. `forward_logs`ga albom **bitta yozuv** sifatida qayd etiladi (`grouped_id` bilan), lekin ichidagi har bir fayl holati (`ok`/`error`) alohida saqlanadi — agar 5 fayldan 1 tasi yuklanmasa, qolgan 4 tasi baribir albom sifatida yuboriladi, xatolik alohida log qilinadi
+2. Guruh to'liq yig'ilgach — barcha fayllar bitta task-papkasiga yuklab olinadi, so'ng `client.send_file(target, [fayllar ro'yxati], caption=..., album=True)` orqali **bitta albom sifatida** qayta yuboriladi
+3. **Caption (atributsiya+hashtag bilan birga) faqat albomning birinchi elementida** saqlanadi (Telegram albom mantig'iga mos)
+4. `forward_logs`ga albom **bitta yozuv** sifatida qayd etiladi (`grouped_id` bilan), lekin ichidagi har bir fayl holati (`ok`/`error`) alohida saqlanadi — agar 5 fayldan 1 tasi yuklanmasa, qolgan 4 tasi baribir albom sifatida yuboriladi, xatolik alohida log qilinadi
+
+### 3.4.1 Atributsiya va hashtag (`_build_footer`)
+
+Har bir ko'chirilgan postga (matn, media, albomning birinchi elementi) quyidagi qator avtomatik qo'shiladi:
+
+```
+📤 Manba: <source_title>
+<hashtag>
+```
+
+- `source_title` va `hashtag` — task yaratilish bosqichida (`forwarding.py`da manba tanlanganda) avtomatik generatsiya qilinib, `ForwardTask` jadvaliga yoziladi (2-bo'limga qarang: `source_title`, `hashtag` ustunlari):
+  - `source_title` — agar manbada username bo'lsa `@username`, aks holda kanal/guruh sarlavhasi (`title`)
+  - `hashtag` — `source_title`dan faqat harf/raqamlar olib, `#` bilan generatsiya qilinadi (masalan `@mening_kanalim` → `#meningkanalim`); agar bo'sh chiqsa — `#manba<chat_id>` fallback ishlatiladi
+- Bu qiymatlar **task yaratilganda bir marta** hisoblanadi va butun task davomida o'zgarmaydi — shu sababli barcha postlarda bir xil atributsiya/hashtag bo'ladi
 
 **Umumiy qoidalar (barcha turlar uchun):**
-- Har bir xabar/albom uchun avval **native forward** (`forward_messages`) sinaladi — tezroq va resurs tejamkor.
-- Agar kanalda forward cheklangan bo'lsa (`ChatForwardsRestrictedError` yoki shunga o'xshash) → **download → upload → delete** fallback ishlaydi:
-  - Fayl(lar) faqat shu task uchun yaratilgan `downloads_tmp/<task_id>/` papkasiga tushadi
-  - Yuborilgandan so'ng **darhol** o'chiriladi
-  - Task tugagach bo'sh papka ham o'chiriladi
-- Progress bitta xabarni tahrirlash (`edit_message_text`) orqali yangilanadi (spam bo'lmaydi); albomlar progress hisobida **bitta birlik** sifatida hisoblanadi (5 faylli albom — 1 ta "post", limitga ham shunday hisoblanadi, admin sozlamasida buni alohida belgilash mumkin: `count_albums_as_single_item`)
-- `FloodWaitError` alohida ushlanadi — `await asyncio.sleep(e.seconds)` bilan to'g'ri kutiladi (original skriptda bu yo'q edi — muhim tuzatish)
+- Fayl(lar) faqat shu task uchun yaratilgan `downloads_tmp/<task_id>/` papkasiga tushadi, yuborilgandan so'ng **darhol** o'chiriladi, task tugagach bo'sh papka ham o'chiriladi
+- Progress bitta xabarni tahrirlash (`edit_message_text`) orqali yangilanadi (spam bo'lmaydi); albomlar progress hisobida **bitta birlik** sifatida hisoblanadi
+- `FloodWaitError` alohida ushlanadi — `await asyncio.sleep(e.seconds)` bilan to'g'ri kutiladi
 - Xatolik bitta xabarda/albomda bo'lsa — log yoziladi, jarayon davom etadi (butun task to'xtamaydi)
-- Xabarlar orasida `delay_between_messages_sec` (admin sozlaydigan) kutiladi (albomdan keyin ham xuddi shu kechikish qo'llaniladi, albom ichidagi fayllar orasida esa kutish yo'q — ular bitta chaqiruvda ketadi)
+- Xabarlar orasida `delay_between_messages_sec` (admin sozlaydigan) kutiladi
 
 **`forward_service.py`dagi soddalashtirilgan pseudo-kod:**
 ```python
-async def run(task, client, target_client):
-    buffer: list[Message] = []
-    async for message in client.iter_messages(task.source_chat_id, ids=task.message_ids):
-        if message.grouped_id and (not buffer or buffer[-1].grouped_id == message.grouped_id):
-            buffer.append(message)
-            continue          # albom hali to'liq yig'ilmagan, davom etamiz
-        if buffer:
-            await _process_batch(buffer, target_client)   # oldingi albomni yuboramiz
-            buffer = []
-        if message.grouped_id:
-            buffer = [message]     # yangi albom boshlandi
-        else:
-            await _process_single(message, target_client)  # oddiy matn yoki bitta media
-        await asyncio.sleep(settings.DELAY_BETWEEN_MESSAGES_SEC)
-    if buffer:
-        await _process_batch(buffer, target_client)         # oxirgi albomni yuborish
+def _build_footer(task) -> str:
+    source = task.source_title or str(task.source_chat_id)
+    hashtag = task.hashtag or "#manba"
+    return f"\n\n📤 Manba: {source}\n{hashtag}"
 
-async def _process_single(message, target_client):
-    if message.text and not message.media:
-        await target_client.send_message(target, message.text, formatting_entities=message.entities)
-        return
-    await _forward_or_fallback([message], target_client)   # bitta media (+ caption bo'lsa)
+async def _send_text(ctx, message):
+    footer = _build_footer(ctx.task)
+    await ctx.source_client.send_message(
+        ctx.target_chat_id, (message.text or "") + footer, formatting_entities=message.entities
+    )
 
-async def _process_batch(messages: list[Message], target_client):
-    await _forward_or_fallback(messages, target_client, is_album=True)
+async def _copy_media(ctx, messages):
+    caption = (messages[0].text or "") + _build_footer(ctx.task)
+    file_paths = [await m.download_media(file=ctx.task_dir) for m in messages if m.media]
+    if len(file_paths) == 1:
+        await ctx.source_client.send_file(ctx.target_chat_id, file_paths[0], caption=caption)
+    else:
+        await ctx.source_client.send_file(ctx.target_chat_id, file_paths, caption=caption, album=True)
 ```
 
 ---
@@ -288,11 +317,12 @@ async def _process_batch(messages: list[Message], target_client):
 
 Faqat `admins` jadvalidagilar uchun ko'rinadi:
 - 👥 Adminlar: qo'shish/o'chirish (faqat super_admin)
-- 🏠 Ruxsat etilgan guruhlar: qo'shish/o'chirish (o'chirish endi to'liq ishlaydi — `crud.remove_group()`)
+- 🏠 Ruxsat etilgan guruhlar: qo'shish (avtomatik, bot qo'shilganda `is_active=False`), **ongli faollashtirish/faolsizlantirish** (`✅`/`⛔`), o'chirish — faqat 🟢 faol guruh a'zolari botdan foydalana oladi
 - 🚫 Taqiqlangan kanal/guruhlar: qo'shish/o'chirish — bu ro'yxatdagi kanal yoki guruhdan/ga hech kim (hatto a'zo bo'lsa ham) ko'chira olmaydi. `chat_id` universal bo'lgani sabab kanal va guruh farqlanmaydi. Asosiy maqsad: adminning shaxsiy/himoyalangan kanal yoki guruhini bot orqali ko'chirilishidan himoya qilish. Tekshiruv ikki bosqichda: bot tomonida (manba/maqsad tanlashda darhol) va worker tomonida (defense-in-depth, task ishga tushishidan oldin)
 - ⚙️ Global sozlamalar: max xabar/task, max parallel task, kechikish (sec), kunlik limit
 - 🚫 Foydalanuvchini bloklash/blokdan chiqarish
 - 📊 Statistika: umumiy foydalanuvchilar, faol tasklar, xatoliklar soni
+- 📜 Faoliyat jurnali: "kim nima qilayotganini kuzatish" — so'nggi 20 ta muhim amal (`activity_logs`)
 
 Barcha admin amallari inline tugmalar + tasdiqlash bosqichi (`✅ Tasdiqlash / ❌ Bekor qilish`) bilan amalga oshiriladi.
 
@@ -621,12 +651,13 @@ Sinxronizatsiya uch holatda ishga tushadi:
 | `/admin` | Admin panelini ochadi (faqat ruxsat etilganlar uchun) |
 | `/admin_help` | Admin uchun to'liq qo'llanma |
 | `👥 Adminlar` → `➕ Admin qo'shish` | `user_id` so'raydi, tasdiqlaydi, `admins` jadvaliga yozadi |
-| `🏠 Guruhlar` → `📃 Ro'yxat` / `➖ O'chirish` | `allowed_groups` boshqaruvi, har biri yonida `✅/⚠️ Admin holati`; `➖` tugmasi guruhni ro'yxatdan olib tashlaydi (`crud.remove_group()`) |
+| `🏠 Guruhlar` → `📃 Ro'yxat` | `allowed_groups` boshqaruvi: har biri yonida bot admin holati (`✅/⚠️`) **va** ruxsat holati (`🟢 Faol` / `🟡 Kutilmoqda`); `✅ Faollashtirish`/`⛔ Faolsizlantirish` — a'zolarning botdan foydalanish huquqini yoqadi/o'chiradi; `🗑 O'chirish` — guruhni butunlay olib tashlaydi |
 | `🚫 Taqiqlangan kanal/guruh` → `➕ Qo'shish` / `📃 Ro'yxat / o'chirish` | `blocked_chats` boshqaruvi — kanal yoki guruh ID va ixtiyoriy sabab kiritiladi, ro'yxatdan bir bosishda o'chiriladi. `chat_id` universal bo'lgani uchun kanal va guruh bir xil mexanizm bilan bloklanadi |
 | `⚙️ Sozlamalar` → har bir parametr alohida tugma | Qiymatni tahrirlash inline so'rov orqali |
 | `🚫 Bloklash` | `user_id` so'raydi → `is_banned=True` |
 | `📊 Statistika` | Umumiy son ko'rsatkichlari, grafik shart emas — matnli hisobot |
 | `📡 Navbat holati` | Redis'dagi kutayotgan/ishlayotgan job'lar soni, faol worker'lar (6B.6-bo'lim) |
+| `📜 Faoliyat jurnali` | So'nggi 20 ta amal: kim, qachon, nima qildi (`activity_logs`) — ro'yxatdan o'tish, task yaratish, admin/guruh/bloklist/ban/sozlama o'zgarishlari |
 
 Har bir tugma **aniq emoji + qisqa, tushunarli matn** bilan, callback_data formati izchil: `admin:groups:remove:<id>`, `task:pause:<task_id>` kabi struktura bilan yoziladi — bu kodni optimallashtiradi va debug qilishni osonlashtiradi.
 

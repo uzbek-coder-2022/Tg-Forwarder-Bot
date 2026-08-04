@@ -6,8 +6,9 @@ Har bir amal tasdiqlash bosqichi bilan (inline tugmalar).
 """
 from __future__ import annotations
 
+import html
+
 from aiogram import F, Router
-from aiogram.enums import ParseMode
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -63,6 +64,7 @@ async def process_new_admin_id(message: Message, state: FSMContext):
         return
     new_admin_id = int(message.text)
     await crud.add_admin(new_admin_id, added_by=message.from_user.id, role=AdminRole.ADMIN)
+    await crud.log_activity(message.from_user.id, "admin_added", f"new_admin={new_admin_id}")
     await state.clear()
 
     try:
@@ -83,24 +85,50 @@ async def show_groups(callback: CallbackQuery):
     if not await _require_admin(callback):
         return await callback.answer()
 
-    async with get_session() as session:
-        result = await session.execute(select(AllowedGroup).where(AllowedGroup.is_active == True))  # noqa: E712
-        groups = list(result.scalars().all())
+    groups = await crud.list_all_groups()  # barcha guruhlar — faol va kutilmoqdagilar ham
 
     if not groups:
-        await callback.message.answer("Hozircha ro'yxatga olingan guruhlar yo'q.")
+        await callback.message.answer("Hozircha botga qo'shilgan guruhlar yo'q.")
         await callback.answer()
         return
 
-    pairs = [(g.group_id, g.title or str(g.group_id)) for g in groups]
+    triples = [(g.group_id, g.title or str(g.group_id), g.is_active) for g in groups]
     lines = []
     for g in groups:
-        status = "✅ Admin" if g.bot_is_admin else "⚠️ Admin emas"
-        lines.append(f"• {g.title or g.group_id} — {status}")
+        bot_status = "✅ Admin" if g.bot_is_admin else "⚠️ Bot admin emas"
+        access_status = "🟢 Faol (a'zolar botdan foydalana oladi)" if g.is_active else "🟡 Kutilmoqda (hali faollashtirilmagan)"
+        lines.append(f"• {g.title or g.group_id}\n   {bot_status} | {access_status}")
     await callback.message.answer(
-        "🏠 Guruhlar (o'chirish uchun bosing):\n" + "\n".join(lines),
-        reply_markup=groups_list_kb(pairs),
+        "🏠 Guruhlar:\n\n" + "\n".join(lines) +
+        "\n\n⚠️ Faqat 🟢 Faol guruh a'zolari botdan foydalana oladi. Yangi guruhlar avtomatik faollashtirilmaydi.",
+        reply_markup=groups_list_kb(triples),
     )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin:groups:toggle:"))
+async def toggle_group_active(callback: CallbackQuery):
+    if not await _require_admin(callback):
+        return await callback.answer()
+    group_id = int(callback.data.split(":")[-1])
+
+    groups = await crud.list_all_groups()
+    group = next((g for g in groups if g.group_id == group_id), None)
+    if group is None:
+        await callback.message.answer("⚠️ Bu guruh topilmadi.")
+        await callback.answer()
+        return
+
+    new_state = not group.is_active
+    await crud.set_group_active(group_id, new_state)
+    await crud.log_activity(
+        callback.from_user.id, "group_activated" if new_state else "group_deactivated", f"group_id={group_id}"
+    )
+
+    if new_state:
+        await callback.message.answer(f"✅ Guruh {group_id} faollashtirildi. Endi uning a'zolari botdan foydalana oladi.")
+    else:
+        await callback.message.answer(f"⛔ Guruh {group_id} faolsizlantirildi. Uning a'zolari endi botdan foydalana olmaydi.")
     await callback.answer()
 
 
@@ -111,6 +139,7 @@ async def remove_group(callback: CallbackQuery):
     group_id = int(callback.data.split(":")[-1])
     removed = await crud.remove_group(group_id)
     if removed:
+        await crud.log_activity(callback.from_user.id, "group_removed", f"group_id={group_id}")
         await callback.message.answer(
             f"✅ Guruh {group_id} ruxsat etilganlar ro'yxatidan olib tashlandi. "
             "Endi shu guruh a'zolari botdan foydalana olmaydi."
@@ -165,6 +194,7 @@ async def process_blocked_chat_reason(message: Message, state: FSMContext):
     chat_id = data["blocked_chat_id"]
 
     await crud.add_blocked_chat(chat_id=chat_id, title=None, reason=reason, added_by=message.from_user.id)
+    await crud.log_activity(message.from_user.id, "chat_blocked", f"chat_id={chat_id} reason={reason}")
     await state.clear()
     await message.answer(f"✅ Kanal/guruh {chat_id} taqiqlangan kanallar ro'yxatiga qo'shildi.")
 
@@ -196,6 +226,7 @@ async def remove_blocked_chat(callback: CallbackQuery):
     chat_id = int(callback.data.split(":")[-1])
     removed = await crud.remove_blocked_chat(chat_id)
     if removed:
+        await crud.log_activity(callback.from_user.id, "chat_unblocked", f"chat_id={chat_id}")
         await callback.message.answer(f"✅ {chat_id} taqiqlangan kanallar ro'yxatidan olib tashlandi.")
     else:
         await callback.message.answer("⚠️ Bu kanal ro'yxatda topilmadi (allaqachon o'chirilgan bo'lishi mumkin).")
@@ -220,9 +251,9 @@ async def show_settings(callback: CallbackQuery):
     lines = []
     for key, default in _EDITABLE_SETTINGS:
         value = await crud.get_setting(key, default)
-        lines.append(f"• <code>{key}</code> = {value}")
+        lines.append(f"• <code>{key}</code> = {html.escape(str(value))}")
     lines.append("\nO'zgartirish uchun: <code>/setconfig KEY QIYMAT</code>")
-    await callback.message.answer("⚙️ Sozlamalar:\n" + "\n".join(lines), parse_mode=ParseMode.HTML)
+    await callback.message.answer("⚙️ Sozlamalar:\n" + "\n".join(lines), parse_mode="HTML")
     await callback.answer()
 
 
@@ -240,6 +271,7 @@ async def set_config_value(message: Message):
         await message.answer(f"⚠️ Noma'lum kalit. Ruxsat etilganlar: {', '.join(valid_keys)}")
         return
     await crud.set_setting(key, value)
+    await crud.log_activity(message.from_user.id, "config_changed", f"{key}={value}")
     await message.answer(f"✅ Yangilandi: {key} = {value}")
 
 
@@ -274,6 +306,7 @@ async def confirm_ban(callback: CallbackQuery):
         return await callback.answer()
     target_id = int(callback.data.split(":")[-1])
     await crud.set_user_banned(target_id, True)
+    await crud.log_activity(callback.from_user.id, "user_banned", f"target={target_id}")
     await callback.message.answer(f"🚫 Foydalanuvchi {target_id} bloklandi. Endi bot bilan ishlay olmaydi.")
     await callback.answer()
 
@@ -333,4 +366,29 @@ async def show_queue_status(callback: CallbackQuery):
         await pool.close()
 
     await callback.message.answer(text)
+    await callback.answer()
+
+
+# ---------- 📜 Faoliyat jurnali ("kim nima qilayotganini kuzatish") ----------
+
+@router.callback_query(F.data == "admin:activity")
+async def show_activity_log(callback: CallbackQuery):
+    if not await _require_admin(callback):
+        return await callback.answer()
+
+    entries = await crud.get_recent_activity(limit=20)
+    if not entries:
+        await callback.message.answer("Hozircha faoliyat yozuvlari yo'q.")
+        await callback.answer()
+        return
+
+    lines = []
+    for e in entries:
+        ts = e.created_at.strftime("%d.%m %H:%M") if e.created_at else "?"
+        line = f"• {ts} — user {e.user_id} — {e.action}"
+        if e.details:
+            line += f" ({e.details})"
+        lines.append(line)
+
+    await callback.message.answer("📜 So'nggi faoliyat (oxirgi 20 ta):\n" + "\n".join(lines))
     await callback.answer()

@@ -14,6 +14,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from loguru import logger
 from telethon.errors import (
+    FloodWaitError,
     PhoneCodeExpiredError,
     PhoneCodeInvalidError,
     PhoneNumberBannedError,
@@ -44,7 +45,7 @@ async def process_api_id(message: Message, state: FSMContext):
         return
     await state.update_data(api_id=int(message.text))
     await _safe_delete(message)
-    await message.answer("✅ Qabul qilindi. Endi <b>API HASH</b> ni yuboring:")
+    await message.answer("✅ Qabul qilindi. Endi <b>API HASH</b> ni yuboring:", parse_mode="HTML")
     await state.set_state(RegistrationStates.waiting_api_hash)
 
 
@@ -100,6 +101,9 @@ async def process_phone(message: Message, state: FSMContext):
 _pending_clients: dict[int, "telethon_service.TelegramClient"] = {}
 
 
+MAX_CODE_EXPIRED_RETRIES = 2  # shu sonidan ko'p sikl bo'lib ketmasligi uchun (sikl-bug tuzatildi)
+
+
 @router.message(RegistrationStates.waiting_code)
 async def process_code(message: Message, state: FSMContext):
     code = (message.text or "").strip()
@@ -124,18 +128,65 @@ async def process_code(message: Message, state: FSMContext):
         await message.answer("❌ Kod noto'g'ri. Qaytadan kiriting:")
         return
     except PhoneCodeExpiredError:
-        # Kod muddati tugagan — yangi kod so'raymiz, foydalanuvchi qaytadan kiritmasin uchun
-        # to'liq /start dan boshlashini so'ramaymiz, shu yerning o'zida tiklaymiz.
+        retries = int(data.get("code_expired_count", 0))
+        if retries >= MAX_CODE_EXPIRED_RETRIES:
+            # Sikl bo'lib ketmasligi uchun qattiq chegara — bu yerdan keyin
+            # to'xtatib, foydalanuvchiga tushunarli tavsiya beramiz.
+            logger.warning(f"user_id={message.from_user.id}: kod {retries + 1} marta ketma-ket muddati tugadi")
+            await message.answer(
+                "❌ Kod bir necha marta ketma-ket muddati tugab qoldi. Bu odatda Telegram'ning "
+                "tez-tez kod so'rashga qarshi vaqtinchalik cheklovi sabab bo'ladi.\n\n"
+                "Iltimos 5–10 daqiqa kutib, so'ng /start bilan qaytadan urinib ko'ring."
+            )
+            _pending_clients.pop(message.from_user.id, None)
+            await state.clear()
+            return
+
+        # Kod muddati tugagan — yangi kod so'raymiz, foydalanuvchi qaytadan /start
+        # dan boshlamasin uchun shu yerning o'zida tiklaymiz.
         try:
-            sent = await client.send_code_request(data["phone"])
+            if not client.is_connected():
+                await client.connect()
+            # 2-urinishdan boshlab SMS orqali yuborishga majburlaymiz — ilova ichidagi
+            # kod (app-code) boshqa faol qurilmaga ketib, tez orada eskirib qolishi mumkin.
+            sent = await client.send_code_request(data["phone"], force_sms=retries >= 1)
+        except FloodWaitError as e:
+            minutes = max(1, e.seconds // 60)
+            logger.warning(f"user_id={message.from_user.id}: FloodWait {e.seconds}s kod qayta so'rashda")
+            await message.answer(
+                f"⏳ Telegram tomonidan vaqtinchalik cheklov qo'yildi (juda ko'p urinish tufayli). "
+                f"Iltimos ~{minutes} daqiqadan so'ng /start bilan qaytadan urinib ko'ring."
+            )
+            _pending_clients.pop(message.from_user.id, None)
+            await state.clear()
+            return
         except Exception:  # noqa: BLE001
             logger.exception(f"user_id={message.from_user.id}: kodni qayta yuborishda xatolik")
             await message.answer("❌ Kod muddati tugadi va uni qayta yuborib bo'lmadi. /start bilan qaytadan boshlang.")
             _pending_clients.pop(message.from_user.id, None)
             await state.clear()
             return
-        await state.update_data(phone_code_hash=sent.phone_code_hash)
+
+        await state.update_data(phone_code_hash=sent.phone_code_hash, code_expired_count=retries + 1)
         await message.answer("⏳ Kod muddati tugagan edi — yangi kod yuborildi. Iltimos, yangi kodni kiriting:")
+        return
+    except FloodWaitError as e:
+        minutes = max(1, e.seconds // 60)
+        logger.warning(f"user_id={message.from_user.id}: FloodWait {e.seconds}s sign_in'da")
+        await message.answer(
+            f"⏳ Telegram tomonidan vaqtinchalik cheklov qo'yildi. Iltimos ~{minutes} daqiqadan so'ng "
+            "/start bilan qaytadan urinib ko'ring."
+        )
+        _pending_clients.pop(message.from_user.id, None)
+        await state.clear()
+        return
+    except Exception as exc:  # noqa: BLE001 — kutilmagan Telethon/RPC xatosi, siklga tushib qolmasligi uchun
+        logger.exception(f"user_id={message.from_user.id}: sign_in'da kutilmagan xatolik: {type(exc).__name__}")
+        await message.answer(
+            "❌ Kutilmagan xatolik yuz berdi. Iltimos /start bilan qaytadan urinib ko'ring."
+        )
+        _pending_clients.pop(message.from_user.id, None)
+        await state.clear()
         return
 
     # MUHIM XAVFSIZLIK TEKSHIRUVI: ba'zi chekka holatlarda (Telethon/Telegram tomonidagi

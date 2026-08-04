@@ -55,7 +55,7 @@ async def process_source(message: Message, state: FSMContext):
         await message.answer(f"⚠️ {exc}")
         return
 
-    await state.update_data(source=source, source_id=entity.id)
+    await state.update_data(source=source, source_id=entity.id, source_title=_build_source_title(entity))
     await message.answer("✅ Siz ushbu kanalga a'zosiz, davom etamiz.\n\n📤 Endi maqsad kanal/guruhni yuboring:")
     await state.set_state(ForwardingStates.waiting_target)
 
@@ -200,6 +200,7 @@ async def dry_run_accept(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(ForwardingStates.confirm, F.data == "task:confirm:start")
 async def confirm_and_enqueue(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
+    hashtag = _build_hashtag(data.get("source_title", ""), data["source_id"])
     task = await crud.create_task(
         user_id=callback.from_user.id,
         source_chat_id=data["source_id"],
@@ -208,12 +209,20 @@ async def confirm_and_enqueue(callback: CallbackQuery, state: FSMContext):
         range_from=data["range_from"],
         range_to=data["range_to"],
         max_messages=data["max_messages"],
+        source_title=data.get("source_title"),
+        hashtag=hashtag,
     )
     await queue_service.enqueue_forward_task(str(task.id))
+    await crud.log_activity(
+        callback.from_user.id,
+        "task_created",
+        f"task={task.id} source={data['source_id']} target={data['target_id']} max={data['max_messages']}",
+    )
     await state.clear()
 
     await callback.message.answer(
         f"🚀 Jarayon boshlandi... (task #{str(task.id)[:4]})\n"
+        f"Har bir post oxiriga \"📤 Manba: {data.get('source_title', '?')}\" va {hashtag} qo'shib ko'chiriladi.\n"
         "Holatni /mytasks orqali kuzatishingiz mumkin."
     )
     await callback.answer()
@@ -224,6 +233,22 @@ async def cancel_task_creation(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.message.answer("❌ Bekor qilindi.")
     await callback.answer()
+
+
+def _build_source_title(entity) -> str:
+    """Atributsiyada ko'rsatiladigan manba nomi — username bo'lsa @username, aks holda title."""
+    username = getattr(entity, "username", None)
+    if username:
+        return f"@{username}"
+    return getattr(entity, "title", None) or str(entity.id)
+
+
+def _build_hashtag(source_title: str, source_id: int) -> str:
+    """Manba nomidan bitta hashtag generatsiya qiladi (faqat harf/raqam, bo'sh joysiz)."""
+    cleaned = "".join(ch for ch in source_title if ch.isalnum())
+    if not cleaned:
+        cleaned = f"manba{abs(source_id)}"
+    return f"#{cleaned}"
 
 
 def _parse_chat_ref(raw: str) -> str | int:
