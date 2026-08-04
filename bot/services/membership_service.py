@@ -31,7 +31,11 @@ async def check_target_write_access(client: TelegramClient, target_chat_id: int 
     try:
         entity = await client.get_entity(target_chat_id)
         permissions = await client.get_permissions(entity)
-        if not permissions.post_messages and not permissions.is_admin:
+
+        # permissions None bo'lishi ehtimoliga qarshi xavfsizlik tekshiruvi
+        if not permissions or (
+                not getattr(permissions, 'post_messages', False) and not getattr(permissions, 'is_admin', False)):
             raise NotAMemberError("Siz ushbu maqsad kanalga/guruhga xabar yozish huquqiga ega emassiz.")
+
     except (ChannelPrivateError, UsernameNotOccupiedError, ValueError) as exc:
         raise NotAMemberError("Maqsad kanal/guruh topilmadi yoki unga kirish imkoni yo'q.") from exc
