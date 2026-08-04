@@ -253,6 +253,23 @@ def _build_hashtag(source_title: str, source_id: int) -> str:
 
 def _parse_chat_ref(raw: str) -> str | int:
     raw = raw.strip()
+
+    # Agar foydalanuvchi yopiq kanal havolasini yuborgan bo'lsa (masalan: t.me/c/2061672883/1)
+    if "t.me/c/" in raw:
+        try:
+            # "t.me/c/" dan keyingi birinchi qismni ID sifatida olamiz
+            raw_id = raw.split("t.me/c/")[1].split("/")[0]
+            return int(f"-100{raw_id}")
+        except IndexError:
+            pass  # Agar noto'g'ri bo'lsa pastdagi shartlarga o'tadi
+
+    # Agar faqat raqam bo'lsa
     if raw.lstrip("-").isdigit():
-        return int(raw)
+        num = int(raw)
+        # Agar son musbat bo'lsa va u katta ehtimol bilan kanal/guruh ID si bo'lsa (Telegram ID lari)
+        # Odamlar ID lari ham musbat bo'ladi, lekin biz maqsad/manba sifatida odatda kanal so'raymiz
+        if num > 0 and (len(str(num)) > 8):
+            return int(f"-100{num}")
+        return num
+
     return raw
