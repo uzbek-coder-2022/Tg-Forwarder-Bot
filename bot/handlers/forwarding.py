@@ -205,7 +205,7 @@ async def confirm_and_enqueue(callback: CallbackQuery, state: FSMContext):
         user_id=callback.from_user.id,
         source_chat_id=data["source_id"],
         target_chat_id=data["target_id"],
-        mode=data["mode"],
+        mode=str(data["mode"]).lower(),
         range_from=data["range_from"],
         range_to=data["range_to"],
         max_messages=data["max_messages"],
