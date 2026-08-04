@@ -134,9 +134,10 @@ async def process_code(message: Message, state: FSMContext):
             # to'xtatib, foydalanuvchiga tushunarli tavsiya beramiz.
             logger.warning(f"user_id={message.from_user.id}: kod {retries + 1} marta ketma-ket muddati tugadi")
             await message.answer(
-                "❌ Kod bir necha marta ketma-ket muddati tugab qoldi. Bu odatda Telegram'ning "
-                "tez-tez kod so'rashga qarshi vaqtinchalik cheklovi sabab bo'ladi.\n\n"
-                "Iltimos 5–10 daqiqa kutib, so'ng /start bilan qaytadan urinib ko'ring."
+                "🚫 Kod ketma-ket bir necha marta muddati tugab qoldi. Bu odatda ushbu telefon "
+                "raqami Telegram tomonidan cheklangan yoki bloklanganidan darak beradi.\n\n"
+                "Iltimos, <b>boshqa telefon raqami</b> bilan /start orqali qaytadan urinib ko'ring.",
+                parse_mode="HTML",
             )
             _pending_clients.pop(message.from_user.id, None)
             await state.clear()
