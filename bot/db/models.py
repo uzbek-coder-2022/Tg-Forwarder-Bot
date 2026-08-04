@@ -122,7 +122,9 @@ class ForwardLog(Base):
     task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("forward_tasks.id"))
     message_id: Mapped[int] = mapped_column(BigInteger)
     grouped_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # albom bo'lsa
-    status: Mapped[LogStatus] = mapped_column(Enum(LogStatus, name="log_status"))
+    status: Mapped[LogStatus] = mapped_column(
+        Enum(LogStatus, name="log_status", values_callable=lambda obj: [e.value for e in obj])
+    )
     error_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -133,7 +135,9 @@ class Admin(Base):
     __tablename__ = "admins"
 
     user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    role: Mapped[AdminRole] = mapped_column(Enum(AdminRole, name="admin_role"))
+    role: Mapped[AdminRole] = mapped_column(
+        Enum(AdminRole, name="admin_role", values_callable=lambda obj: [e.value for e in obj])
+    )
     added_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
