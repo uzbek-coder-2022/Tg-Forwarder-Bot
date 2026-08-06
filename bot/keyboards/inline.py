@@ -2,6 +2,7 @@
 Inline tugmalar — callback_data izchil struktura bilan: `namespace:action:id` (10-bo'lim).
 """
 from __future__ import annotations
+
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
@@ -75,6 +76,21 @@ def blocked_chats_list_kb(chats: list[tuple[int, str]]) -> InlineKeyboardMarkup:
         builder.button(text=f"❌ {label}", callback_data=f"admin:blocked:remove:{chat_id}")
     builder.adjust(1)
     return builder.as_markup()
+
+
+def back_only_kb() -> InlineKeyboardMarkup:
+    """Faqat 'Bosh sahifaga' tugmasi — dinamik ro'yxatsiz oynalar uchun (statistika, navbat va h.k.)."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🔙 Bosh sahifaga", callback_data="admin:home")
+    return builder.as_markup()
+
+
+def with_back(markup: InlineKeyboardMarkup) -> InlineKeyboardMarkup:
+    """Mavjud klaviaturaga pastki qatorda 'Bosh sahifaga' tugmasini qo'shadi (bitta panel UX uchun)."""
+    markup.inline_keyboard.append(
+        [InlineKeyboardButton(text="🔙 Bosh sahifaga", callback_data="admin:home")]
+    )
+    return markup
 
 
 def admin_panel_kb() -> InlineKeyboardMarkup:
