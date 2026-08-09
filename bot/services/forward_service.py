@@ -27,6 +27,7 @@ import asyncio
 import os
 import shutil
 from dataclasses import dataclass, field
+from html import escape as html_escape
 
 from aiogram.exceptions import TelegramForbiddenError, TelegramBadRequest
 from aiogram.types import FSInputFile, InputMediaAudio, InputMediaDocument, InputMediaPhoto, InputMediaVideo
@@ -115,16 +116,20 @@ def _aiogram_media_kind(msg: Message) -> str:
     return "document"
 
 
-async def _send_via_bot(chat_id: int, text: str | None, file_paths: list[str]) -> list[int]:
+async def _send_via_bot(
+    chat_id: int, text: str | None, file_paths: list[str], parse_mode: str | None = None
+) -> list[int]:
     """
     Bot orqali istalgan chatga (admin nazorat kanali, foydalanuvchining shaxsiy
     chati va h.k.) yuboradi. Yuborilgan xabar ID'larini qaytaradi — keyinchalik
     o'sha xabarni o'chirish kerak bo'lganda ishlatiladi (masalan staging nusxa).
+    `parse_mode` — masalan admin nazorat xabaridagi foydalanuvchi havolasi
+    (HTML) uchun ishlatiladi, oddiy yuborishlarda `None` (plain text) qoladi.
     """
     bot = bot_delivery_service.get_bot()
 
     if not file_paths:
-        msg = await bot.send_message(chat_id, text or "")
+        msg = await bot.send_message(chat_id, text or "", parse_mode=parse_mode)
         return [msg.message_id]
 
     if len(file_paths) == 1:
@@ -133,27 +138,28 @@ async def _send_via_bot(chat_id: int, text: str | None, file_paths: list[str]) -
         # Telethon orqali yuklangan asl xabarni bilmaymiz, shu sabab kengaytma bo'yicha taxmin qilamiz
         ext = os.path.splitext(path)[1].lower()
         if ext in (".jpg", ".jpeg", ".png", ".webp"):
-            msg = await bot.send_photo(chat_id, FSInputFile(path), caption=caption)
+            msg = await bot.send_photo(chat_id, FSInputFile(path), caption=caption, parse_mode=parse_mode)
         elif ext in (".mp4", ".mov", ".mkv"):
-            msg = await bot.send_video(chat_id, FSInputFile(path), caption=caption)
+            msg = await bot.send_video(chat_id, FSInputFile(path), caption=caption, parse_mode=parse_mode)
         elif ext in (".mp3", ".ogg", ".m4a"):
-            msg = await bot.send_audio(chat_id, FSInputFile(path), caption=caption)
+            msg = await bot.send_audio(chat_id, FSInputFile(path), caption=caption, parse_mode=parse_mode)
         else:
-            msg = await bot.send_document(chat_id, FSInputFile(path), caption=caption)
+            msg = await bot.send_document(chat_id, FSInputFile(path), caption=caption, parse_mode=parse_mode)
         return [msg.message_id]
 
     media_group = []
     for i, path in enumerate(file_paths):
         caption = text if i == 0 else None
+        caption_parse_mode = parse_mode if i == 0 else None
         ext = os.path.splitext(path)[1].lower()
         if ext in (".jpg", ".jpeg", ".png", ".webp"):
-            media_group.append(InputMediaPhoto(media=FSInputFile(path), caption=caption))
+            media_group.append(InputMediaPhoto(media=FSInputFile(path), caption=caption, parse_mode=caption_parse_mode))
         elif ext in (".mp4", ".mov", ".mkv"):
-            media_group.append(InputMediaVideo(media=FSInputFile(path), caption=caption))
+            media_group.append(InputMediaVideo(media=FSInputFile(path), caption=caption, parse_mode=caption_parse_mode))
         elif ext in (".mp3", ".ogg", ".m4a"):
-            media_group.append(InputMediaAudio(media=FSInputFile(path), caption=caption))
+            media_group.append(InputMediaAudio(media=FSInputFile(path), caption=caption, parse_mode=caption_parse_mode))
         else:
-            media_group.append(InputMediaDocument(media=FSInputFile(path), caption=caption))
+            media_group.append(InputMediaDocument(media=FSInputFile(path), caption=caption, parse_mode=caption_parse_mode))
     messages = await bot.send_media_group(chat_id, media=media_group)
     return [m.message_id for m in messages]
 
@@ -171,6 +177,36 @@ async def _send_via_bot_guarded(chat_id: int, text: str | None, file_paths: list
         raise DeliveryForbiddenError(str(exc)) from exc
 
 
+async def _build_admin_header(ctx: _RunContext) -> str:
+    """
+    Admin nazorat xabari uchun — foydalanuvchini ID emas, bosilsa profiliga
+    olib boradigan HAVOLA sifatida ko'rsatadi (username bo'lsa @username havolasi,
+    bo'lmasa to'liq ism bilan tg://user?id=... havolasi). ID ham qavsda qoldiriladi.
+    """
+    user_id = ctx.task.user_id
+    username: str | None = None
+    display_name = str(user_id)
+
+    try:
+        bot = bot_delivery_service.get_bot()
+        chat = await bot.get_chat(user_id)
+        username = chat.username
+        display_name = chat.full_name or display_name
+    except Exception:  # noqa: BLE001 — foydalanuvchi ma'lumotini olib bo'lmasa, ID bilan davom etiladi
+        logger.debug(f"user_id={user_id} — foydalanuvchi profilini olib bo'lmadi")
+
+    safe_name = html_escape(display_name)
+    if username:
+        link = f'<a href="https://t.me/{html_escape(username)}">{safe_name}</a>'
+    else:
+        link = f'<a href="tg://user?id={user_id}">{safe_name}</a>'
+
+    return (
+        f"👤 Foydalanuvchi: {link} (ID: {user_id})\n"
+        f"🎯 Manzil: {html_escape(_target_description(ctx))}\n\n"
+    )
+
+
 def _target_description(ctx: _RunContext) -> str:
     if ctx.is_bot_dm:
         return "🤖 Bot orqali (foydalanuvchining shaxsiy chati)"
@@ -180,17 +216,18 @@ def _target_description(ctx: _RunContext) -> str:
 async def _notify_admin_copy(ctx: _RunContext, text: str | None, file_paths: list[str]) -> None:
     """
     Har bir ko'chirilayotgan post — ADMIN_ALERT_CHAT_ID ga BIRINCHI bo'lib, kim
-    (qaysi foydalanuvchi) va qayerga olayotganini ko'rsatib yuboriladi. Bu — nazorat
-    nusxasi, muvaffaqiyatsiz bo'lsa ham asosiy foydalanuvchiga yetkazish davom etadi.
+    (qaysi foydalanuvchi, havola bilan) va qayerga olayotganini ko'rsatib yuboriladi.
+    Bu — nazorat nusxasi, muvaffaqiyatsiz bo'lsa ham asosiy foydalanuvchiga
+    yetkazish davom etadi.
     """
     if not settings.ADMIN_ALERT_CHAT_ID:
         return
-    header = (
-        f"👤 Foydalanuvchi ID: {ctx.task.user_id}\n"
-        f"🎯 Manzil: {_target_description(ctx)}\n\n"
-    )
+    header = await _build_admin_header(ctx)
+    # `text` — asl post matni/caption, ishonchsiz (foydalanuvchi manbadan kelgan)
+    # kontent, shuning uchun HTML rejimida yuborishdan oldin escape qilinadi
+    body = html_escape(text or "")
     try:
-        await _send_via_bot(settings.ADMIN_ALERT_CHAT_ID, header + (text or ""), file_paths)
+        await _send_via_bot(settings.ADMIN_ALERT_CHAT_ID, header + body, file_paths, parse_mode="HTML")
     except Exception:  # noqa: BLE001 — admin nusxasi ixtiyoriy, task'ni to'xtatmasligi kerak
         logger.exception(f"task={ctx.task.id} — admin nazorat nusxasini yuborishda xatolik")
 
