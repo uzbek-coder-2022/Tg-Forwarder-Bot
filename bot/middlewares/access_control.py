@@ -30,6 +30,20 @@ from bot.db import crud
 
 _membership_cache: TTLCache[int, bool] = TTLCache(maxsize=10_000, ttl=300)  # 5 daqiqa
 
+
+def _is_private_message(event: TelegramObject) -> bool:
+    """
+    Xatolik matnlarini FAQAT foydalanuvchi bilan shaxsiy (1:1) chatda yuborish kerak.
+    Guruh/kanal ichida yozilgan xabarga javob berilsa, bu xatolik hammaga ko'rinadi
+    va guruhni chalkashtirib yuboradi — shuning uchun guruh/kanal chatlarida hech
+    qanday xabar yuborilmaydi (jim rad etiladi).
+    """
+    return (
+        isinstance(event, Update)
+        and event.message is not None
+        and event.message.chat.type == "private"
+    )
+
 NOT_IN_ALLOWED_GROUP_TEXT = (
     "🚫 Bu botdan foydalanish uchun avval super admin belgilagan guruhga a'zo bo'lishingiz kerak.\n\n"
     "Agar guruh havolasini bilmasangiz, admin bilan bog'laning."
@@ -81,7 +95,7 @@ class AccessControlMiddleware(BaseMiddleware):
             return await handler(event, data)
 
         if await crud.is_user_banned(user.id):
-            if isinstance(event, Update) and event.message:
+            if _is_private_message(event):
                 await event.message.answer("🚫 Siz bloklangansiz. Botdan foydalana olmaysiz.")
             return None
 
@@ -96,14 +110,14 @@ class AccessControlMiddleware(BaseMiddleware):
 
         group_ids = await crud.list_active_group_ids()
         if not group_ids:
-            if isinstance(event, Update) and event.message:
+            if _is_private_message(event):
                 await event.message.answer(BOT_NOT_CONFIGURED_TEXT)
             elif isinstance(event, Update) and event.callback_query:
                 await event.callback_query.answer(BOT_NOT_CONFIGURED_TEXT, show_alert=True)
             return None
 
         if not await _is_member_of_any_active_group(bot, user.id):
-            if isinstance(event, Update) and event.message:
+            if _is_private_message(event):
                 await event.message.answer(NOT_IN_ALLOWED_GROUP_TEXT)
             elif isinstance(event, Update) and event.callback_query:
                 await event.callback_query.answer(NOT_IN_ALLOWED_GROUP_TEXT, show_alert=True)
