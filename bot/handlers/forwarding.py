@@ -9,7 +9,7 @@ from telethon import utils  # to'g'ri "peer ID" formatini olish uchun
 from bot.config import settings
 from bot.db import crud
 from bot.db.models import DeliveryMethod
-from bot.keyboards.inline import confirm_cancel_kb, delivery_method_kb, dry_run_kb, mode_selection_kb
+from bot.keyboards.inline import confirm_cancel_kb, delivery_method_kb, dry_run_kb, mode_selection_kb, range_type_kb
 from bot.services import membership_service, queue_service, telethon_service
 from bot.services.membership_service import NotAMemberError
 from bot.services.telethon_service import SessionInvalidError
@@ -190,12 +190,33 @@ async def process_range_from(message: Message, state: FSMContext):
         )
         return
     await state.update_data(range_from=range_from)
-    await message.answer("Oxirgi ID (raqam yoki post havolasi):")
+    await message.answer(
+        "Oxiri qanday belgilansin?",
+        reply_markup=range_type_kb(),
+    )
+    await state.set_state(ForwardingStates.waiting_range_type)
+
+
+@router.callback_query(ForwardingStates.waiting_range_type, F.data == "task:rangetype:count")
+async def choose_range_by_count(callback: CallbackQuery, state: FSMContext):
+    await callback.message.answer("Nechta post yuklab olamiz? (raqam kiriting):")
+    await state.set_state(ForwardingStates.waiting_max_messages)
+    await callback.answer()
+
+
+@router.callback_query(ForwardingStates.waiting_range_type, F.data == "task:rangetype:until")
+async def choose_range_by_until(callback: CallbackQuery, state: FSMContext):
+    await callback.message.answer("Oxirgi ID (raqam yoki post havolasi):")
     await state.set_state(ForwardingStates.waiting_range_to)
+    await callback.answer()
 
 
 @router.message(ForwardingStates.waiting_range_to)
 async def process_range_to(message: Message, state: FSMContext):
+    """
+    "🎯 Oxirgi post ID/link" oqimi — foydalanuvchi oraliqning oxirini beradi,
+    postlar soni SHU ORALIQDAN o'zi hisoblanadi (qayta so'ralmaydi).
+    """
     range_to = _extract_message_id(message.text)
     if range_to is None:
         await message.answer(
@@ -207,23 +228,48 @@ async def process_range_to(message: Message, state: FSMContext):
     if range_to <= data["range_from"]:
         await message.answer("⚠️ Oxirgi ID boshlang'ich ID'dan katta bo'lishi kerak. Qaytadan kiriting:")
         return
-    await state.update_data(range_to=range_to)
 
     default_max = int(await crud.get_setting("default_max_messages_per_task", str(settings.DEFAULT_MAX_MESSAGES_PER_TASK)))
-    await message.answer(f"Nechta xabargacha ruxsat berilgan (max: {default_max}):")
-    await state.set_state(ForwardingStates.waiting_max_messages)
+    implied_count = range_to - data["range_from"] + 1
+    max_messages = min(implied_count, default_max)
+    await state.update_data(range_to=range_to, max_messages=max_messages)
+
+    if implied_count > default_max:
+        await message.answer(
+            f"ℹ️ Belgilangan oraliqda {implied_count} ta post bor, lekin ruxsat etilgan maksimal "
+            f"{default_max} ta — shu sabab faqat birinchi {default_max} tasi olinadi."
+        )
+
+    await _show_dry_run_preview(message, state)
 
 
 @router.message(ForwardingStates.waiting_max_messages)
 async def process_max_messages(message: Message, state: FSMContext):
+    """
+    "🔢 Postlar soni" oqimi — foydalanuvchi nechta post kerakligini beradi,
+    oraliqning oxiri (range_to) SHU SONDAN o'zi hisoblanadi.
+    """
     if not message.text.isdigit():
         await message.answer("⚠️ Raqam kiriting:")
         return
 
-    default_max = int(await crud.get_setting("default_max_messages_per_task", str(settings.DEFAULT_MAX_MESSAGES_PER_TASK)))
     requested = int(message.text)
+    if requested <= 0:
+        await message.answer("⚠️ 0 dan katta raqam kiriting:")
+        return
+
+    default_max = int(await crud.get_setting("default_max_messages_per_task", str(settings.DEFAULT_MAX_MESSAGES_PER_TASK)))
     max_messages = min(requested, default_max)
-    await state.update_data(max_messages=max_messages)
+
+    data = await state.get_data()
+    range_to = data["range_from"] + max_messages - 1
+    await state.update_data(max_messages=max_messages, range_to=range_to)
+
+    if requested > default_max:
+        await message.answer(
+            f"ℹ️ Siz so'ragan {requested} ta post ruxsat etilgan maksimal ({default_max}) dan katta — "
+            f"shu sabab faqat {default_max} tasi olinadi."
+        )
 
     await _show_dry_run_preview(message, state)
 

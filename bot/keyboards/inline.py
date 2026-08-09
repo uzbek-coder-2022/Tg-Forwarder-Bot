@@ -41,6 +41,16 @@ def mode_selection_kb() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def range_type_kb() -> InlineKeyboardMarkup:
+    """Boshlang'ich ID kiritilgandan keyin — oxiri qanday belgilanishini tanlash."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🔢 Postlar sonini kiritaman", callback_data="task:rangetype:count")
+    builder.button(text="🎯 Oxirgi post ID/link kiritaman", callback_data="task:rangetype:until")
+    builder.button(text="❌ Bekor qilish", callback_data="common:cancel")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 def dry_run_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="✅ To'g'ri, boshlash", callback_data="task:dryrun:accept")
