@@ -26,6 +26,7 @@ from bot.db import crud
 from bot.keyboards.inline import main_menu_kb
 from bot.services import telethon_service
 from bot.states.registration_states import RegistrationStates
+from bot.config import settings as app_settings
 
 router = Router(name="registration")
 
@@ -38,32 +39,6 @@ async def _safe_delete(message: Message) -> None:
         pass
 
 
-@router.message(RegistrationStates.waiting_api_id)
-async def process_api_id(message: Message, state: FSMContext):
-    if not message.text or not message.text.isdigit():
-        await message.answer("⚠️ API ID faqat raqamlardan iborat bo'lishi kerak. Qaytadan yuboring:")
-        return
-    await state.update_data(api_id=int(message.text))
-    await _safe_delete(message)
-    await message.answer("✅ Qabul qilindi. Endi <b>API HASH</b> ni yuboring:", parse_mode="HTML")
-    await state.set_state(RegistrationStates.waiting_api_hash)
-
-
-@router.message(RegistrationStates.waiting_api_hash)
-async def process_api_hash(message: Message, state: FSMContext):
-    api_hash = (message.text or "").strip()
-    if len(api_hash) < 10:
-        await message.answer("⚠️ API HASH noto'g'ri ko'rinishda. Qaytadan yuboring:")
-        return
-    await state.update_data(api_hash=api_hash)
-    await _safe_delete(message)
-    await message.answer(
-        "✅ Qabul qilindi (xabaringiz xavfsizlik uchun o'chirildi).\n\n"
-        "📱 Telefon raqamingizni yuboring (masalan +998901234567):"
-    )
-    await state.set_state(RegistrationStates.waiting_phone)
-
-
 @router.message(RegistrationStates.waiting_phone)
 async def process_phone(message: Message, state: FSMContext):
     phone = (message.text or "").strip()
@@ -71,11 +46,18 @@ async def process_phone(message: Message, state: FSMContext):
         await message.answer("⚠️ Telefon raqami +XXXXXXXXXXX formatida bo'lishi kerak. Qaytadan yuboring:")
         return
 
+    api_id = app_settings.BOT_API_ID
+    api_hash = app_settings.BOT_API_HASH
+
+    if not api_id or not api_hash:
+        await message.answer("❌ Tizimda API ID va HASH sozlanmagan. Iltimos adminga murojaat qiling.")
+        return
+
     data = await state.get_data()
     await _safe_delete(message)
 
     try:
-        client = await telethon_service.create_client_for_login(data["api_id"], data["api_hash"])
+        client = await telethon_service.create_client_for_login(api_id, api_hash)
         sent = await client.send_code_request(phone)
     except PhoneNumberInvalidError:
         await message.answer("❌ Telefon raqami noto'g'ri. /start bilan qaytadan boshlang.")
@@ -90,7 +72,6 @@ async def process_phone(message: Message, state: FSMContext):
         return
 
     await state.update_data(phone=phone, phone_code_hash=sent.phone_code_hash)
-    # Client obyektini FSM storage'ga saqlab bo'lmaydi — vaqtinchalik xotirada state ichida ID orqali saqlaymiz
     _pending_clients[message.from_user.id] = client
 
     await message.answer("📩 Tasdiqlash kodi yuborildi. Kodni kiriting:")
@@ -101,7 +82,7 @@ async def process_phone(message: Message, state: FSMContext):
 _pending_clients: dict[int, "telethon_service.TelegramClient"] = {}
 
 
-MAX_CODE_EXPIRED_RETRIES = 2  # shu sonidan ko'p sikl bo'lib ketmasligi uchun (sikl-bug tuzatildi)
+MAX_CODE_EXPIRED_RETRIES = 2  # shu sonidan ko'p sikl bo'lib ketmasligi uchun
 
 
 @router.message(RegistrationStates.waiting_code)
@@ -130,8 +111,6 @@ async def process_code(message: Message, state: FSMContext):
     except PhoneCodeExpiredError:
         retries = int(data.get("code_expired_count", 0))
         if retries >= MAX_CODE_EXPIRED_RETRIES:
-            # Sikl bo'lib ketmasligi uchun qattiq chegara — bu yerdan keyin
-            # to'xtatib, foydalanuvchiga tushunarli tavsiya beramiz.
             logger.warning(f"user_id={message.from_user.id}: kod {retries + 1} marta ketma-ket muddati tugadi")
             await message.answer(
                 "🚫 Kod ketma-ket bir necha marta muddati tugab qoldi. Bu odatda ushbu telefon "
@@ -143,13 +122,9 @@ async def process_code(message: Message, state: FSMContext):
             await state.clear()
             return
 
-        # Kod muddati tugagan — yangi kod so'raymiz, foydalanuvchi qaytadan /start
-        # dan boshlamasin uchun shu yerning o'zida tiklaymiz.
         try:
             if not client.is_connected():
                 await client.connect()
-            # 2-urinishdan boshlab SMS orqali yuborishga majburlaymiz — ilova ichidagi
-            # kod (app-code) boshqa faol qurilmaga ketib, tez orada eskirib qolishi mumkin.
             sent = await client.send_code_request(data["phone"], force_sms=retries >= 1)
         except FloodWaitError as e:
             minutes = max(1, e.seconds // 60)
@@ -181,7 +156,7 @@ async def process_code(message: Message, state: FSMContext):
         _pending_clients.pop(message.from_user.id, None)
         await state.clear()
         return
-    except Exception as exc:  # noqa: BLE001 — kutilmagan Telethon/RPC xatosi, siklga tushib qolmasligi uchun
+    except Exception as exc:  # noqa: BLE001
         logger.exception(f"user_id={message.from_user.id}: sign_in'da kutilmagan xatolik: {type(exc).__name__}")
         await message.answer(
             "❌ Kutilmagan xatolik yuz berdi. Iltimos /start bilan qaytadan urinib ko'ring."
@@ -190,12 +165,6 @@ async def process_code(message: Message, state: FSMContext):
         await state.clear()
         return
 
-    # MUHIM XAVFSIZLIK TEKSHIRUVI: ba'zi chekka holatlarda (Telethon/Telegram tomonidagi
-    # o'zgaruvchan xatti-harakat) sign_in() 2FA talab qilinishiga qaramay istisno
-    # chiqarmasdan "muvaffaqiyatli" tugashi mumkin. Shu sababli bu yerda HAR DOIM
-    # is_user_authorized() orqali haqiqatan tizimga kirilganini tasdiqlaymiz — aks holda
-    # 2FA parolini so'raymiz. Bu holda 2FA so'ralmay yaroqsiz/yarim-avtorizatsiyalangan
-    # sessiya bazaga yozilib qolishining oldini oladi.
     if not await client.is_user_authorized():
         await message.answer(
             "🔐 Sizda 2 bosqichli tasdiqlash (2FA) yoqilgan. Parolni kiriting:"
@@ -209,7 +178,7 @@ async def process_code(message: Message, state: FSMContext):
 @router.message(RegistrationStates.waiting_2fa_password)
 async def process_2fa_password(message: Message, state: FSMContext):
     password = (message.text or "").strip()
-    await _safe_delete(message)  # 2FA parol darhol chatdan o'chiriladi
+    await _safe_delete(message)
 
     client = _pending_clients.get(message.from_user.id)
     if client is None:
@@ -219,21 +188,16 @@ async def process_2fa_password(message: Message, state: FSMContext):
 
     try:
         await client.sign_in(password=password)
-    except Exception:  # noqa: BLE001 — noto'g'ri parol va h.k.
+    except Exception:  # noqa: BLE001
         await message.answer("❌ Parol noto'g'ri. Qaytadan kiriting:")
         return
     finally:
-        # 2FA parol — Python obyekti sifatida ham xotiradan chiqarib yuboramiz (8-taklif)
         del password
 
     await _finish_registration(message, state, client)
 
 
 async def _finish_registration(message: Message, state: FSMContext, client) -> None:
-    # Yakuniy himoya qatlami: har ikki yo'ldan (oddiy kod / 2FA) kelsa ham,
-    # sessiya haqiqatan avtorizatsiyadan o'tganini oxirgi marta tasdiqlaymiz —
-    # aks holda yaroqsiz sessiya bazaga yozilib, keyinchalik "session_revoked"
-    # xatosi bilan chalkash natija berishining oldini olamiz.
     if not await client.is_user_authorized():
         await message.answer(
             "❌ Avtorizatsiya yakunlanmadi (sessiya tasdiqlanmadi). /start bilan qaytadan urinib ko'ring."
@@ -244,10 +208,12 @@ async def _finish_registration(message: Message, state: FSMContext, client) -> N
 
     data = await state.get_data()
     session_string = client.session.save()
+
+    # Markaziy sozlamalar orqali ma'lumotlarni saqlash
     await crud.save_user_credentials(
         user_id=message.from_user.id,
-        api_id=data["api_id"],
-        api_hash=data["api_hash"],
+        api_id=app_settings.BOT_API_ID,
+        api_hash=app_settings.BOT_API_HASH,
         phone=data["phone"],
         session_string=session_string,
     )
