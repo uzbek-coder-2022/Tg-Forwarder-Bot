@@ -6,7 +6,7 @@ def main_reply_kb() -> ReplyKeyboardMarkup:
     builder = ReplyKeyboardBuilder()
     builder.button(text="➕ Yangi vazifa")
     builder.button(text="📋 Mening vazifalarim")
-    builder.button(text="⚙️ Sozlamalarim")
+    # builder.button(text="⚙️ Sozlamalarim")
     builder.adjust(1, 2)
     return builder.as_markup(resize_keyboard=True)
 
