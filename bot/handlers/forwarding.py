@@ -20,9 +20,22 @@ router = Router(name="forwarding")
 
 @router.callback_query(F.data == "task:new")
 async def start_new_task(callback: CallbackQuery, state: FSMContext):
-    await callback.message.answer("📥 Manba kanal ID yoki username'ini yuboring:")
-    await state.set_state(ForwardingStates.waiting_source)
+    await _start_new_task_flow(callback.message, state)
     await callback.answer()
+
+
+@router.message(F.text == "➕ Yangi vazifa")
+async def start_new_task_from_reply(message: Message, state: FSMContext):
+    """Reply-klaviaturadagi "➕ Yangi vazifa" tugmasi — inline "task:new" bilan bir xil oqim."""
+    await _start_new_task_flow(message, state)
+
+
+async def _start_new_task_flow(message: Message, state: FSMContext) -> None:
+    # Boshqa FSM holati o'rtasida bo'lsa ham — yangi vazifa boshlanganda eski, yarim
+    # to'ldirilgan ma'lumotlar tozalanadi
+    await state.clear()
+    await message.answer("📥 Manba kanal ID yoki username'ini yuboring:")
+    await state.set_state(ForwardingStates.waiting_source)
 
 
 @router.message(ForwardingStates.waiting_source)
