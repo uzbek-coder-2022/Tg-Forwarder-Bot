@@ -21,6 +21,10 @@ ADMIN_REQUIRED_WARNING_TEXT = (
 )
 
 
+from aiogram.types import ReplyKeyboardRemove
+from aiogram.filters import Command
+# ... boshqa importlar (crud, RegistrationStates, set_admin_commands, vhk.) ...
+
 @router.message(Command("start"))
 async def cmd_start(message: Message, state):
     user = await crud.get_or_create_user(message.from_user.id, message.from_user.username, message.from_user.full_name)
@@ -36,12 +40,12 @@ async def cmd_start(message: Message, state):
     if not user.is_registered:
         await message.answer(
             "👋 Xush kelibsiz!\n\n"
-            "📱 Telegram API ma'lumotlaringiz kerak bo'ladi.\n"
-            "my.telegram.org saytidan <b>api_id</b> va <b>api_hash</b> oling.\n\n"
-            "API ID ni yuboring:",
+            "Sizni ro'yxatdan o'tkazishimiz uchun Telegram telefon raqamingiz kerak bo'ladi.\n\n"
+            "📱 Iltimos, telefon raqamingizni yuboring (masalan, +998901234567):",
             parse_mode="HTML",
+            reply_markup=ReplyKeyboardRemove()  # Eski reply tugmalarni o'chirib tashlaydi
         )
-        await state.set_state(RegistrationStates.waiting_api_id)
+        await state.set_state(RegistrationStates.waiting_phone)
         return
 
     await message.answer(
@@ -49,8 +53,6 @@ async def cmd_start(message: Message, state):
         reply_markup=main_menu_kb(),
     )
     await message.answer("Yordamchi menyu:", reply_markup=main_reply_kb())
-
-
 @router.my_chat_member(ChatMemberUpdatedFilter(member_status_changed=JOIN_TRANSITION))
 async def on_bot_added_to_chat(event: ChatMemberUpdated, bot: Bot):
     """Bot guruh/kanalga qo'shilganda — admin huquqini tekshiradi (6A-bo'lim)."""
