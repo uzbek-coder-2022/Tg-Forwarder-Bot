@@ -125,7 +125,7 @@ async def process_code(message: Message, state: FSMContext):
         try:
             if not client.is_connected():
                 await client.connect()
-            sent = await client.send_code_request(data["phone"], force_sms=retries >= 1)
+            sent = await client.send_code_request(data["phone"])
         except FloodWaitError as e:
             minutes = max(1, e.seconds // 60)
             logger.warning(f"user_id={message.from_user.id}: FloodWait {e.seconds}s kod qayta so'rashda")
