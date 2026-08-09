@@ -92,7 +92,7 @@ async def _on_startup(bot: Bot) -> None:
             requeued = await cleanup_service.reconcile_running_tasks(pool)
             logger.info(f"Startup tozalash: {removed} papka o'chirildi, {requeued} task qayta navbatga qo'yildi")
         finally:
-            await pool.close()
+            await pool.aclose()
     except Exception:  # noqa: BLE001
         logger.exception("Startup reconciliation muvaffaqiyatsiz — davom etamiz")
 
