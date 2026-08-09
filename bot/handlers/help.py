@@ -15,11 +15,10 @@ router = Router(name="help")
 async def cmd_help(message: Message):
     content = Text(
         "📖 ", Bold("Foydalanuvchi qo'llanmasi"), "\n\n",
-        "1️⃣ Ro'yxatdan o'tish — /start orqali API ma'lumotlaringizni ketma-ket kiritasiz.\n",
+        "1️⃣ Ro'yxatdan o'tish — /start orqali Telegram profilingizni botga ulaysiz.\n",
         ExpandableBlockQuote(
-            "my.telegram.org saytidan api_id va api_hash oling. "
-            "Bot so'ragan tartibda: API ID → API HASH → telefon → kod → (agar bor bo'lsa) 2FA parol. "
-            "Har bir javobingiz o'qib olingach avtomatik o'chiriladi."
+            "Bot so'ragan tartibda: Telefon raqami → tasdiqlash kodi → (agar o'rnatilgan bo'lsa) 2FA parol kiritiladi. "
+            "Har bir kiritilgan maxfiy ma'lumot xavfsizlik maqsadida o'qib olingach, chatdan avtomatik o'chiriladi."
         ),
         "\n2️⃣ Yangi vazifa — ➕ tugmasi orqali manba/maqsad kanal, oraliq va limitni belgilaysiz.\n",
         ExpandableBlockQuote(
