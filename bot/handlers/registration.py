@@ -175,6 +175,9 @@ async def process_code(message: Message, state: FSMContext):
     await _finish_registration(message, state, client)
 
 
+from telethon.errors import PasswordHashInvalidError, FloodWaitError
+# Agar fayl yuqorisida bu xatoliklar import qilinmagan bo'lsa, ularni qo'shib qo'ying
+
 @router.message(RegistrationStates.waiting_2fa_password)
 async def process_2fa_password(message: Message, state: FSMContext):
     password = (message.text or "").strip()
@@ -188,12 +191,29 @@ async def process_2fa_password(message: Message, state: FSMContext):
 
     try:
         await client.sign_in(password=password)
-    except Exception:  # noqa: BLE001
+    except PasswordHashInvalidError:
+        # Haqiqatan ham parol noto'g'ri bo'lgan holat
         await message.answer("❌ Parol noto'g'ri. Qaytadan kiriting:")
+        return
+    except FloodWaitError as e:
+        # Telegram tomonidan vaqtinchalik cheklov (juda ko'p urinish)
+        minutes = max(1, e.seconds // 60)
+        logger.warning(f"user_id={message.from_user.id}: 2FA da FloodWait {e.seconds}s")
+        await message.answer(f"⏳ Juda ko'p urinish bo'ldi. Iltimos, ~{minutes} daqiqadan so'ng /start orqali qaytadan urinib ko'ring.")
+        _pending_clients.pop(message.from_user.id, None)
+        await state.clear()
+        return
+    except Exception as exc:
+        # Boshqa har qanday kutilmagan xatolik (logga yozamiz)
+        logger.exception(f"user_id={message.from_user.id}: 2FA parolni tekshirishda xatolik: {type(exc).__name__}")
+        await message.answer("❌ Kutilmagan texnik xatolik yuz berdi. Iltimos, /start bilan qaytadan boshlang.")
+        _pending_clients.pop(message.from_user.id, None)
+        await state.clear()
         return
     finally:
         del password
 
+    # Agar hech qanday xatolik chiqmasa, jarayonni yakunlashga o'tamiz
     await _finish_registration(message, state, client)
 
 
