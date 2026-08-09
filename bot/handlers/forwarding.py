@@ -37,10 +37,12 @@ async def process_source(message: Message, state: FSMContext):
         await state.clear()
         return
 
+    source_chat_ref, source_msg_id = _parse_chat_link(source)
+
     try:
-        entity = await client.get_entity(_parse_chat_ref(source))
+        entity = await client.get_entity(source_chat_ref)
     except (ValueError, TypeError):
-        await message.answer("⚠️ Kanal topilmadi. ID yoki username'ni tekshirib qaytadan yuboring:")
+        await message.answer("⚠️ Kanal topilmadi. ID, username yoki post havolasini tekshirib qaytadan yuboring:")
         return
 
     blocked = await crud.is_chat_blocked(entity.id)
@@ -60,7 +62,10 @@ async def process_source(message: Message, state: FSMContext):
     await state.update_data(
         source=source,
         source_id=utils.get_peer_id(entity),
-        source_title=_build_source_title(entity)
+        source_title=_build_source_title(entity),
+        # Agar foydalanuvchi to'g'ridan-to'g'ri post havolasini yuborgan bo'lsa,
+        # o'sha post ID keyinroq "Boshlang'ich ID" sifatida taklif qilinadi
+        source_msg_id=source_msg_id,
     )
 
     # Endi maqsadni so'rash o'rniga — avval YETKAZISH USULINI so'raymiz (yangi qadam)
@@ -113,10 +118,12 @@ async def process_target(message: Message, state: FSMContext):
         await state.clear()
         return
 
+    target_chat_ref, _ = _parse_chat_link(target)
+
     try:
-        entity = await client.get_entity(_parse_chat_ref(target))
+        entity = await client.get_entity(target_chat_ref)
     except (ValueError, TypeError):
-        await message.answer("⚠️ Kanal/guruh topilmadi. ID yoki username'ni tekshirib qaytadan yuboring:")
+        await message.answer("⚠️ Kanal/guruh topilmadi. ID, username yoki post havolasini tekshirib qaytadan yuboring:")
         return
 
     blocked = await crud.is_chat_blocked(entity.id)
@@ -143,28 +150,47 @@ async def process_target(message: Message, state: FSMContext):
 async def process_mode(callback: CallbackQuery, state: FSMContext):
     mode = callback.data.split(":")[-1]
     await state.update_data(mode=mode)
-    await callback.message.answer("Boshlang'ich ID:")
+
+    data = await state.get_data()
+    source_msg_id = data.get("source_msg_id")
+    if source_msg_id:
+        prompt = (
+            f"Boshlang'ich ID (raqam yoki post havolasi):\n"
+            f"💡 Siz yuborgan manba havolasidagi post ID — {source_msg_id}. "
+            f"Shuni ishlatish uchun shu raqamni yuboring."
+        )
+    else:
+        prompt = "Boshlang'ich ID (raqam yoki post havolasi):"
+
+    await callback.message.answer(prompt)
     await state.set_state(ForwardingStates.waiting_range_from)
     await callback.answer()
 
 
 @router.message(ForwardingStates.waiting_range_from)
 async def process_range_from(message: Message, state: FSMContext):
-    if not message.text.isdigit():
-        await message.answer("⚠️ Raqam kiriting:")
+    range_from = _extract_message_id(message.text)
+    if range_from is None:
+        await message.answer(
+            "⚠️ Raqam kiriting yoki post havolasini yuboring "
+            "(masalan: https://t.me/c/2061672883/123):"
+        )
         return
-    await state.update_data(range_from=int(message.text))
-    await message.answer("Oxirgi ID:")
+    await state.update_data(range_from=range_from)
+    await message.answer("Oxirgi ID (raqam yoki post havolasi):")
     await state.set_state(ForwardingStates.waiting_range_to)
 
 
 @router.message(ForwardingStates.waiting_range_to)
 async def process_range_to(message: Message, state: FSMContext):
-    if not message.text.isdigit():
-        await message.answer("⚠️ Raqam kiriting:")
+    range_to = _extract_message_id(message.text)
+    if range_to is None:
+        await message.answer(
+            "⚠️ Raqam kiriting yoki post havolasini yuboring "
+            "(masalan: https://t.me/c/2061672883/456):"
+        )
         return
     data = await state.get_data()
-    range_to = int(message.text)
     if range_to <= data["range_from"]:
         await message.answer("⚠️ Oxirgi ID boshlang'ich ID'dan katta bo'lishi kerak. Qaytadan kiriting:")
         return
@@ -306,17 +332,46 @@ def _build_hashtag(source_title: str, source_id: int) -> str:
     return f"#{cleaned}"
 
 
-def _parse_chat_ref(raw: str) -> str | int:
-    raw = raw.strip()
+def _parse_chat_link(raw: str) -> tuple[str | int, int | None]:
+    """
+    Kanal/guruh havolasi (yoki oddiy ID/username) dan CHAT ID va, agar mavjud
+    bo'lsa, POST (xabar) ID sini birga ajratib oladi.
 
-    # Agar foydalanuvchi yopiq kanal havolasini yuborgan bo'lsa (masalan: t.me/c/2061672883/1)
+    Qo'llab-quvvatlanadigan formatlar:
+      - https://t.me/c/2061672883/123   -> yopiq kanal post havolasi (chat + post)
+      - https://t.me/c/2061672883       -> yopiq kanal havolasi (faqat chat)
+      - https://t.me/username/123       -> ochiq kanal post havolasi (chat + post)
+      - https://t.me/username           -> ochiq kanal havolasi (faqat chat)
+      - -1002061672883 / 2061672883     -> oddiy raqamli ID
+      - @username / username            -> oddiy username
+    """
+    raw = raw.strip()
+    msg_id: int | None = None
+
+    # Yopiq kanal havolasi: t.me/c/<internal_id>[/<post_id>]
     if "t.me/c/" in raw:
         try:
-            # "t.me/c/" dan keyingi birinchi qismni ID sifatida olamiz
-            raw_id = raw.split("t.me/c/")[1].split("/")[0]
-            return int(f"-100{raw_id}")
-        except IndexError:
+            tail = raw.split("t.me/c/")[1]
+            parts = [p for p in tail.split("/") if p]
+            raw_id = parts[0]
+            if len(parts) > 1 and parts[1].isdigit():
+                msg_id = int(parts[1])
+            return int(f"-100{raw_id}"), msg_id
+        except (IndexError, ValueError):
             pass  # Agar noto'g'ri bo'lsa pastdagi shartlarga o'tadi
+
+    # Ochiq kanal/guruh havolasi: t.me/<username>[/<post_id>]
+    if "t.me/" in raw and "joinchat" not in raw and "t.me/+" not in raw:
+        try:
+            tail = raw.split("t.me/")[1]
+            parts = [p for p in tail.split("/") if p]
+            if parts:
+                username = parts[0]
+                if len(parts) > 1 and parts[1].isdigit():
+                    msg_id = int(parts[1])
+                return username, msg_id
+        except IndexError:
+            pass
 
     # Agar faqat raqam bo'lsa
     if raw.lstrip("-").isdigit():
@@ -324,7 +379,25 @@ def _parse_chat_ref(raw: str) -> str | int:
         # Agar son musbat bo'lsa va u katta ehtimol bilan kanal/guruh ID si bo'lsa (Telegram ID lari)
         # Odamlar ID lari ham musbat bo'ladi, lekin biz maqsad/manba sifatida odatda kanal so'raymiz
         if num > 0 and (len(str(num)) > 8):
-            return int(f"-100{num}")
-        return num
+            return int(f"-100{num}"), None
+        return num, None
 
-    return raw
+    return raw, None
+
+
+def _parse_chat_ref(raw: str) -> str | int:
+    """Orqaga moslik uchun — faqat chat ID/username qaytaradi (post ID e'tiborga olinmaydi)."""
+    chat_ref, _ = _parse_chat_link(raw)
+    return chat_ref
+
+
+def _extract_message_id(raw: str) -> int | None:
+    """
+    Oraliq ID maydonlari uchun: foydalanuvchi oddiy raqam yoki to'g'ridan-to'g'ri
+    post havolasini yuborishi mumkin — ikkalasidan ham xabar ID sini ajratib oladi.
+    """
+    raw = raw.strip()
+    if raw.isdigit():
+        return int(raw)
+    _, msg_id = _parse_chat_link(raw)
+    return msg_id
