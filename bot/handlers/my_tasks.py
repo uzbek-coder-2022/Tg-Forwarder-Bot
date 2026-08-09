@@ -60,7 +60,8 @@ async def list_my_tasks(message: Message):
         label = _STATUS_LABEL.get(status_str, status_str)
         short_id = str(task.id)[:4]
 
-        line = f"{idx}️⃣ #{short_id} — {icon} {label} — {task.processed_count}/{task.max_messages}"
+        delivery_icon = "🤖" if getattr(task, "delivery_method", None) and str(task.delivery_method).endswith("bot_dm") else "📢"
+        line = f"{idx}️⃣ #{short_id} {delivery_icon} — {icon} {label} — {task.processed_count}/{task.max_messages}"
         if task.failure_reason:
             line += f" — sabab: {task.failure_reason}"
 

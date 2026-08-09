@@ -3,6 +3,7 @@ from aiogram.fsm.state import State, StatesGroup
 
 class ForwardingStates(StatesGroup):
     waiting_source = State()
+    choosing_delivery = State()  # 📢 kanal/guruhga vs 🤖 menga yuborish (bot orqali)
     waiting_target = State()
     waiting_mode = State()
     waiting_range_from = State()

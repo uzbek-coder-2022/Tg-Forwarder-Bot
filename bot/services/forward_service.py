@@ -10,6 +10,11 @@ Diqqat: bu yerda ATAYIN native Telegram forward (`forward_messages`) ISHLATILMAY
 chunki native forward xabar matnini o'zgartirish (atributsiya/hashtag qo'shish) imkonini
 bermaydi. Shu sabab har bir xabar "nusxa" (copy) sifatida — yangi post qilib yuboriladi.
 
+YANGI: yetkazish ikki xil bo'lishi mumkin (`ForwardTask.delivery_method`):
+  - "telethon" -> to'g'ridan-to'g'ri kanal/guruhga, foydalanuvchi Telethon sessiyasi orqali
+  - "bot_dm"   -> botning o'zi orqali foydalanuvchining shaxsiy chatiga ("🤖 Menga yuborish"),
+                  foydalanuvchi keyin buni o'zi istalgan kanalga qo'lda forward qiladi
+
 Qo'shimcha:
   - Canary (4-taklif): birinchi xabar/albom haqiqatan yuboriladi, xato bo'lsa task
     darhol to'xtaydi (500 marta urinib xato chiqarish o'rniga).
@@ -23,6 +28,8 @@ import os
 import shutil
 from dataclasses import dataclass, field
 
+from aiogram.exceptions import TelegramForbiddenError, TelegramBadRequest
+from aiogram.types import FSInputFile, InputMediaAudio, InputMediaDocument, InputMediaPhoto, InputMediaVideo
 from loguru import logger
 from telethon import TelegramClient
 from telethon.errors import ChatWriteForbiddenError, ChannelPrivateError, FloodWaitError
@@ -30,8 +37,8 @@ from telethon.tl.custom.message import Message
 
 from bot.config import settings
 from bot.db import crud
-from bot.db.models import ForwardTask, LogStatus, TaskStatus
-from bot.services import telethon_service
+from bot.db.models import DeliveryMethod, ForwardTask, LogStatus, TaskStatus
+from bot.services import bot_delivery_service, telethon_service
 from bot.services.telethon_service import SessionInvalidError
 
 MAX_ACCEPTABLE_FLOOD_WAIT = 30 * 60  # 30 daqiqadan uzoq FloodWait bo'lsa, task pauza qilinadi
@@ -40,6 +47,10 @@ DEFAULT_HASHTAG = "#manba"
 
 class FileTooLargeError(Exception):
     pass
+
+
+class DeliveryForbiddenError(Exception):
+    """Yetkazishning istalgan usulida (Telethon yoki bot_dm) maqsadga yozib bo'lmadi."""
 
 
 @dataclass
@@ -59,6 +70,10 @@ class _RunContext:
     is_first_batch: bool = True
     errors: list[str] = field(default_factory=list)
 
+    @property
+    def is_bot_dm(self) -> bool:
+        return self.task.delivery_method == DeliveryMethod.BOT_DM
+
 
 def _build_footer(task: ForwardTask) -> str:
     """
@@ -77,12 +92,70 @@ def _get_message_ids(task: ForwardTask) -> list[int] | range:
     return range(1, task.max_messages + 1)
 
 
+def _aiogram_media_kind(msg: Message) -> str:
+    """Telethon xabaridan aiogram uchun mos media turini aniqlaydi."""
+    if msg.photo:
+        return "photo"
+    if msg.video:
+        return "video"
+    if msg.audio:
+        return "audio"
+    return "document"
+
+
+async def _send_via_bot_dm(ctx: _RunContext, text: str | None, file_paths: list[str]) -> None:
+    """Bot orqali foydalanuvchining shaxsiy chatiga yuborish ("🤖 Menga yuborish")."""
+    bot = bot_delivery_service.get_bot()
+    try:
+        if not file_paths:
+            await bot.send_message(ctx.target_chat_id, text or "")
+            return
+
+        if len(file_paths) == 1:
+            path = file_paths[0]
+            caption = text or None
+            # Telethon orqali yuklangan asl xabarni bilmaymiz, shu sabab kengaytma bo'yicha taxmin qilamiz
+            ext = os.path.splitext(path)[1].lower()
+            if ext in (".jpg", ".jpeg", ".png", ".webp"):
+                await bot.send_photo(ctx.target_chat_id, FSInputFile(path), caption=caption)
+            elif ext in (".mp4", ".mov", ".mkv"):
+                await bot.send_video(ctx.target_chat_id, FSInputFile(path), caption=caption)
+            elif ext in (".mp3", ".ogg", ".m4a"):
+                await bot.send_audio(ctx.target_chat_id, FSInputFile(path), caption=caption)
+            else:
+                await bot.send_document(ctx.target_chat_id, FSInputFile(path), caption=caption)
+        else:
+            media_group = []
+            for i, path in enumerate(file_paths):
+                caption = text if i == 0 else None
+                ext = os.path.splitext(path)[1].lower()
+                if ext in (".jpg", ".jpeg", ".png", ".webp"):
+                    media_group.append(InputMediaPhoto(media=FSInputFile(path), caption=caption))
+                elif ext in (".mp4", ".mov", ".mkv"):
+                    media_group.append(InputMediaVideo(media=FSInputFile(path), caption=caption))
+                elif ext in (".mp3", ".ogg", ".m4a"):
+                    media_group.append(InputMediaAudio(media=FSInputFile(path), caption=caption))
+                else:
+                    media_group.append(InputMediaDocument(media=FSInputFile(path), caption=caption))
+            await bot.send_media_group(ctx.target_chat_id, media=media_group)
+    except TelegramForbiddenError as exc:
+        raise DeliveryForbiddenError(
+            "Foydalanuvchi botni bloklagan yoki chat topilmadi"
+        ) from exc
+    except TelegramBadRequest as exc:
+        raise DeliveryForbiddenError(str(exc)) from exc
+
+
 async def _send_text(ctx: _RunContext, message: Message) -> None:
     """a) Faqat matnli xabar — nusxa sifatida, atributsiya+hashtag bilan yuboriladi."""
     footer = _build_footer(ctx.task)
-    await ctx.source_client.send_message(
-        ctx.target_chat_id, (message.text or "") + footer, formatting_entities=message.entities
-    )
+    text = (message.text or "") + footer
+    if ctx.is_bot_dm:
+        await _send_via_bot_dm(ctx, text, [])
+    else:
+        await ctx.source_client.send_message(
+            ctx.target_chat_id, text, formatting_entities=message.entities
+        )
 
 
 async def _copy_media(ctx: _RunContext, messages: list[Message]) -> None:
@@ -110,7 +183,9 @@ async def _copy_media(ctx: _RunContext, messages: list[Message]) -> None:
         if not file_paths:
             return
 
-        if len(file_paths) == 1:
+        if ctx.is_bot_dm:
+            await _send_via_bot_dm(ctx, caption, file_paths)
+        elif len(file_paths) == 1:
             await ctx.source_client.send_file(ctx.target_chat_id, file_paths[0], caption=caption)
         else:
             await ctx.source_client.send_file(ctx.target_chat_id, file_paths, caption=caption, album=True)
@@ -134,7 +209,11 @@ async def _process_batch(ctx: _RunContext, messages: list[Message]) -> None:
 async def run(task: ForwardTask, redis=None) -> TaskResult:
     """Bitta forward task'ni to'liq bajaradi. `worker/tasks.py`dan chaqiriladi."""
     # Defense-in-depth: task yaratilgandan keyin admin manba/maqsadni bloklab qo'yishi mumkin
-    if await crud.is_chat_blocked(task.source_chat_id) or await crud.is_chat_blocked(task.target_chat_id):
+    # (bot_dm rejimida target_chat_id — foydalanuvchining o'zi, uni bloklashning hojati yo'q,
+    # lekin manba baribir tekshiriladi)
+    if await crud.is_chat_blocked(task.source_chat_id):
+        return TaskResult(status=TaskStatus.FAILED, reason="chat_blocked")
+    if task.delivery_method != DeliveryMethod.BOT_DM and await crud.is_chat_blocked(task.target_chat_id):
         return TaskResult(status=TaskStatus.FAILED, reason="chat_blocked")
 
     if not await telethon_service.health_check(task.user_id):
@@ -191,8 +270,11 @@ async def run(task: ForwardTask, redis=None) -> TaskResult:
                 await asyncio.sleep(exc.seconds)
                 continue  # xuddi shu xabarga qaytadan urinib ko'rilmaydi, keyingisiga o'tiladi
 
-            except (ChatWriteForbiddenError, ChannelPrivateError) as exc:
-                reason = "no_write_access" if isinstance(exc, ChatWriteForbiddenError) else "no_access"
+            except (ChatWriteForbiddenError, ChannelPrivateError, DeliveryForbiddenError) as exc:
+                if isinstance(exc, DeliveryForbiddenError):
+                    reason = "bot_blocked_by_user" if ctx.is_bot_dm else "delivery_forbidden"
+                else:
+                    reason = "no_write_access" if isinstance(exc, ChatWriteForbiddenError) else "no_access"
                 if ctx.processed == 0:
                     # Canary muvaffaqiyatsiz — butun task to'xtaydi (4-taklif)
                     return TaskResult(status=TaskStatus.FAILED, reason=reason, processed_count=0)

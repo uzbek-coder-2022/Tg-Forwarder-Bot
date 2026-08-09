@@ -20,6 +20,7 @@ from bot.db.models import (
     AllowedGroup,
     BlockedChat,
     BotSetting,
+    DeliveryMethod,
     ForwardLog,
     ForwardTask,
     LogStatus,
@@ -152,6 +153,7 @@ async def create_task(
     max_messages: int,
     source_title: str | None = None,
     hashtag: str | None = None,
+    delivery_method: str = DeliveryMethod.TELETHON.value,
 ) -> ForwardTask:
     async with get_session() as session:
         task = ForwardTask(
@@ -160,6 +162,7 @@ async def create_task(
             target_chat_id=target_chat_id,
             source_title=source_title,
             hashtag=hashtag,
+            delivery_method=delivery_method,
             mode=mode.lower(),
             range_from=range_from,
             range_to=range_to,

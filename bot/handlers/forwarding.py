@@ -1,14 +1,15 @@
-"""Yangi ko'chirish vazifasini yaratish FSM oqimi (3.3-bo'lim, dry-run + canary)."""
+"""Yangi ko'chirish vazifasini yaratish FSM oqimi (3.3-bo'lim, dry-run + canary + yetkazish usuli)."""
 from __future__ import annotations
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
-from telethon import utils  # <--- Shu qator qo'shildi
+from telethon import utils  # to'g'ri "peer ID" formatini olish uchun
 
 from bot.config import settings
 from bot.db import crud
-from bot.keyboards.inline import confirm_cancel_kb, dry_run_kb, mode_selection_kb
+from bot.db.models import DeliveryMethod
+from bot.keyboards.inline import confirm_cancel_kb, delivery_method_kb, dry_run_kb, mode_selection_kb
 from bot.services import membership_service, queue_service, telethon_service
 from bot.services.membership_service import NotAMemberError
 from bot.services.telethon_service import SessionInvalidError
@@ -56,15 +57,49 @@ async def process_source(message: Message, state: FSMContext):
         await message.answer(f"⚠️ {exc}")
         return
 
-    # O'ZGARTIRILGAN QISMI: entity.id o'rniga utils.get_peer_id(entity) ishlatildi
     await state.update_data(
         source=source,
         source_id=utils.get_peer_id(entity),
         source_title=_build_source_title(entity)
     )
 
-    await message.answer("✅ Siz ushbu kanalga a'zosiz, davom etamiz.\n\n📤 Endi maqsad kanal/guruhni yuboring:")
+    # Endi maqsadni so'rash o'rniga — avval YETKAZISH USULINI so'raymiz (yangi qadam)
+    await message.answer(
+        "✅ Siz ushbu kanalga a'zosiz, davom etamiz.\n\n"
+        "📤 Kontentni qayerga yetkazamiz?",
+        reply_markup=delivery_method_kb(),
+    )
+    await state.set_state(ForwardingStates.choosing_delivery)
+
+
+@router.callback_query(ForwardingStates.choosing_delivery, F.data == "task:delivery:channel")
+async def choose_channel_delivery(callback: CallbackQuery, state: FSMContext):
+    await state.update_data(delivery_method=DeliveryMethod.TELETHON.value)
+    await callback.message.answer("📤 Endi maqsad kanal/guruhni yuboring:")
     await state.set_state(ForwardingStates.waiting_target)
+    await callback.answer()
+
+
+@router.callback_query(ForwardingStates.choosing_delivery, F.data == "task:delivery:bot_dm")
+async def choose_bot_dm_delivery(callback: CallbackQuery, state: FSMContext):
+    """
+    🤖 Menga yuborish — kanal/guruh so'ralmaydi, kontent bot orqali (aiogram, 2GB
+    limit bilan) foydalanuvchining shaxsiy chatiga yuboriladi. Foydalanuvchi keyin
+    buni o'zi, oddiy Telegram forward orqali istalgan kanalga ko'chirishi mumkin.
+    """
+    await state.update_data(
+        delivery_method=DeliveryMethod.BOT_DM.value,
+        target=f"🤖 Bot orqali (user_id={callback.from_user.id})",
+        target_id=callback.from_user.id,
+    )
+    await callback.message.answer(
+        "🤖 Tanlandi: kontent avval sizga (shu chatga) yuboriladi. "
+        "Keyin uni o'zingiz istalgan kanalga forward qilishingiz mumkin.\n\n"
+        "Qanday oraliqda ko'chiramiz?",
+        reply_markup=mode_selection_kb(),
+    )
+    await state.set_state(ForwardingStates.waiting_mode)
+    await callback.answer()
 
 
 @router.message(ForwardingStates.waiting_target)
@@ -98,7 +133,6 @@ async def process_target(message: Message, state: FSMContext):
         await message.answer(f"⚠️ {exc}")
         return
 
-    # O'ZGARTIRILGAN QISMI: entity.id o'rniga utils.get_peer_id(entity) ishlatildi
     await state.update_data(target=target, target_id=utils.get_peer_id(entity))
 
     await message.answer("Qanday oraliqda ko'chiramiz?", reply_markup=mode_selection_kb())
@@ -195,10 +229,11 @@ async def dry_run_retry(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(ForwardingStates.dry_run_preview, F.data == "task:dryrun:accept")
 async def dry_run_accept(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
+    target_display = "🤖 Menga yuborish (bot orqali)" if data.get("delivery_method") == DeliveryMethod.BOT_DM.value else data["target"]
     summary = (
         "📋 Xulosa:\n"
         f"Manba: {data['source']}\n"
-        f"Maqsad: {data['target']}\n"
+        f"Maqsad: {target_display}\n"
         f"Oraliq: {data['range_from']}–{data['range_to']} (max {data['max_messages']})\n"
     )
     await callback.message.answer(summary, reply_markup=confirm_cancel_kb("task:confirm:start"))
@@ -210,7 +245,8 @@ async def dry_run_accept(callback: CallbackQuery, state: FSMContext):
 async def confirm_and_enqueue(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     hashtag = _build_hashtag(data.get("source_title", ""), data["source_id"])
-    # await callback.message.answer(text=f"{data['source_id']} -> {data['target_id']}")
+    delivery_method = data.get("delivery_method", DeliveryMethod.TELETHON.value)
+
     task = await crud.create_task(
         user_id=callback.from_user.id,
         source_chat_id=data["source_id"],
@@ -221,18 +257,27 @@ async def confirm_and_enqueue(callback: CallbackQuery, state: FSMContext):
         max_messages=data["max_messages"],
         source_title=data.get("source_title"),
         hashtag=hashtag,
+        delivery_method=delivery_method,
     )
     await queue_service.enqueue_forward_task(str(task.id))
+
+    # Admin uchun kuzatuv — kim, qachon, qayerdan-qayerga, qanday usulda (5-taklif kengaytirildi)
     await crud.log_activity(
         callback.from_user.id,
         "task_created",
-        f"task={task.id} source={data['source_id']} target={data['target_id']} max={data['max_messages']}",
+        f"task={task.id} source={data['source_id']} target={data['target_id']} "
+        f"delivery={delivery_method} max={data['max_messages']}",
     )
     await state.clear()
 
+    delivery_note = (
+        "🤖 Kontent avval sizga shu chatda yuboriladi — keyin o'zingiz kerakli kanalga forward qilasiz."
+        if delivery_method == DeliveryMethod.BOT_DM.value
+        else f"Har bir post oxiriga \"📤 Manba: {data.get('source_title', '?')}\" va {hashtag} qo'shib ko'chiriladi."
+    )
     await callback.message.answer(
         f"🚀 Jarayon boshlandi... (task #{str(task.id)[:4]})\n"
-        f"Har bir post oxiriga \"📤 Manba: {data.get('source_title', '?')}\" va {hashtag} qo'shib ko'chiriladi.\n"
+        f"{delivery_note}\n"
         "Holatni /mytasks orqali kuzatishingiz mumkin."
     )
     await callback.answer()

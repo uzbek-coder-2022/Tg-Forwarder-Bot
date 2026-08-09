@@ -23,6 +23,16 @@ def main_menu_kb() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def delivery_method_kb() -> InlineKeyboardMarkup:
+    """Yetkazish usulini tanlash — 📢 kanal/guruhga yoki 🤖 botning o'zi orqali (menga yuborish)."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📢 Kanal/guruhga ko'chirish", callback_data="task:delivery:channel")
+    builder.button(text="🤖 Menga yuborish (o'zim ko'chiraman)", callback_data="task:delivery:bot_dm")
+    builder.button(text="❌ Bekor qilish", callback_data="common:cancel")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 def mode_selection_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="🔢 ID oralig'i", callback_data="task:mode:id_range")

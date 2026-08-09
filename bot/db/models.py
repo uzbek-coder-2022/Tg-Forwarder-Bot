@@ -34,6 +34,12 @@ class TaskMode(str, enum.Enum):
     INTERVAL = "interval"
 
 
+class DeliveryMethod(str, enum.Enum):
+    """Yangi taklif: xabar qayerga yetkaziladi — kanal/guruhga (Telethon) yoki bot orqali foydalanuvchining o'ziga."""
+    TELETHON = "telethon"  # to'g'ridan-to'g'ri kanal/guruhga (Telethon userbot orqali)
+    BOT_DM = "bot_dm"      # bot o'zi foydalanuvchining shaxsiy chatiga yuboradi
+
+
 class AdminRole(str, enum.Enum):
     SUPER_ADMIN = "super_admin"
     ADMIN = "admin"
@@ -93,6 +99,10 @@ class ForwardTask(Base):
     target_chat_id: Mapped[int] = mapped_column(BigInteger)
     source_title: Mapped[str | None] = mapped_column(String(255), nullable=True)  # atributsiya uchun
     hashtag: Mapped[str | None] = mapped_column(String(64), nullable=True)  # har bir postga qo'shiladigan hashtag
+    delivery_method: Mapped[DeliveryMethod] = mapped_column(
+        Enum(DeliveryMethod, name="delivery_method", values_callable=lambda obj: [e.value for e in obj]),
+        default=DeliveryMethod.TELETHON,
+    )
     mode: Mapped[TaskMode] = mapped_column(
         Enum(TaskMode, name="task_mode", values_callable=lambda obj: [e.value for e in obj])
     )
