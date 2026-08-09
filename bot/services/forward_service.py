@@ -115,41 +115,54 @@ def _aiogram_media_kind(msg: Message) -> str:
     return "document"
 
 
-async def _send_via_bot_dm(ctx: _RunContext, text: str | None, file_paths: list[str]) -> None:
-    """Bot orqali foydalanuvchining shaxsiy chatiga yuborish ("🤖 Menga yuborish")."""
+async def _send_via_bot(chat_id: int, text: str | None, file_paths: list[str]) -> list[int]:
+    """
+    Bot orqali istalgan chatga (admin nazorat kanali, foydalanuvchining shaxsiy
+    chati va h.k.) yuboradi. Yuborilgan xabar ID'larini qaytaradi — keyinchalik
+    o'sha xabarni o'chirish kerak bo'lganda ishlatiladi (masalan staging nusxa).
+    """
     bot = bot_delivery_service.get_bot()
-    try:
-        if not file_paths:
-            await bot.send_message(ctx.target_chat_id, text or "")
-            return
 
-        if len(file_paths) == 1:
-            path = file_paths[0]
-            caption = text or None
-            # Telethon orqali yuklangan asl xabarni bilmaymiz, shu sabab kengaytma bo'yicha taxmin qilamiz
-            ext = os.path.splitext(path)[1].lower()
-            if ext in (".jpg", ".jpeg", ".png", ".webp"):
-                await bot.send_photo(ctx.target_chat_id, FSInputFile(path), caption=caption)
-            elif ext in (".mp4", ".mov", ".mkv"):
-                await bot.send_video(ctx.target_chat_id, FSInputFile(path), caption=caption)
-            elif ext in (".mp3", ".ogg", ".m4a"):
-                await bot.send_audio(ctx.target_chat_id, FSInputFile(path), caption=caption)
-            else:
-                await bot.send_document(ctx.target_chat_id, FSInputFile(path), caption=caption)
+    if not file_paths:
+        msg = await bot.send_message(chat_id, text or "")
+        return [msg.message_id]
+
+    if len(file_paths) == 1:
+        path = file_paths[0]
+        caption = text or None
+        # Telethon orqali yuklangan asl xabarni bilmaymiz, shu sabab kengaytma bo'yicha taxmin qilamiz
+        ext = os.path.splitext(path)[1].lower()
+        if ext in (".jpg", ".jpeg", ".png", ".webp"):
+            msg = await bot.send_photo(chat_id, FSInputFile(path), caption=caption)
+        elif ext in (".mp4", ".mov", ".mkv"):
+            msg = await bot.send_video(chat_id, FSInputFile(path), caption=caption)
+        elif ext in (".mp3", ".ogg", ".m4a"):
+            msg = await bot.send_audio(chat_id, FSInputFile(path), caption=caption)
         else:
-            media_group = []
-            for i, path in enumerate(file_paths):
-                caption = text if i == 0 else None
-                ext = os.path.splitext(path)[1].lower()
-                if ext in (".jpg", ".jpeg", ".png", ".webp"):
-                    media_group.append(InputMediaPhoto(media=FSInputFile(path), caption=caption))
-                elif ext in (".mp4", ".mov", ".mkv"):
-                    media_group.append(InputMediaVideo(media=FSInputFile(path), caption=caption))
-                elif ext in (".mp3", ".ogg", ".m4a"):
-                    media_group.append(InputMediaAudio(media=FSInputFile(path), caption=caption))
-                else:
-                    media_group.append(InputMediaDocument(media=FSInputFile(path), caption=caption))
-            await bot.send_media_group(ctx.target_chat_id, media=media_group)
+            msg = await bot.send_document(chat_id, FSInputFile(path), caption=caption)
+        return [msg.message_id]
+
+    media_group = []
+    for i, path in enumerate(file_paths):
+        caption = text if i == 0 else None
+        ext = os.path.splitext(path)[1].lower()
+        if ext in (".jpg", ".jpeg", ".png", ".webp"):
+            media_group.append(InputMediaPhoto(media=FSInputFile(path), caption=caption))
+        elif ext in (".mp4", ".mov", ".mkv"):
+            media_group.append(InputMediaVideo(media=FSInputFile(path), caption=caption))
+        elif ext in (".mp3", ".ogg", ".m4a"):
+            media_group.append(InputMediaAudio(media=FSInputFile(path), caption=caption))
+        else:
+            media_group.append(InputMediaDocument(media=FSInputFile(path), caption=caption))
+    messages = await bot.send_media_group(chat_id, media=media_group)
+    return [m.message_id for m in messages]
+
+
+async def _send_via_bot_guarded(chat_id: int, text: str | None, file_paths: list[str]) -> list[int]:
+    """`_send_via_bot` ni chaqiradi, lekin taqiqlangan/bloklangan holatlarni
+    `DeliveryForbiddenError` ga aylantiradi (yuqoridagi `run()` shuni kutadi)."""
+    try:
+        return await _send_via_bot(chat_id, text, file_paths)
     except TelegramForbiddenError as exc:
         raise DeliveryForbiddenError(
             "Foydalanuvchi botni bloklagan yoki chat topilmadi"
@@ -158,20 +171,79 @@ async def _send_via_bot_dm(ctx: _RunContext, text: str | None, file_paths: list[
         raise DeliveryForbiddenError(str(exc)) from exc
 
 
+def _target_description(ctx: _RunContext) -> str:
+    if ctx.is_bot_dm:
+        return "🤖 Bot orqali (foydalanuvchining shaxsiy chati)"
+    return f"📢 Kanal/guruh (ID: {ctx.target_chat_id})"
+
+
+async def _notify_admin_copy(ctx: _RunContext, text: str | None, file_paths: list[str]) -> None:
+    """
+    Har bir ko'chirilayotgan post — ADMIN_ALERT_CHAT_ID ga BIRINCHI bo'lib, kim
+    (qaysi foydalanuvchi) va qayerga olayotganini ko'rsatib yuboriladi. Bu — nazorat
+    nusxasi, muvaffaqiyatsiz bo'lsa ham asosiy foydalanuvchiga yetkazish davom etadi.
+    """
+    if not settings.ADMIN_ALERT_CHAT_ID:
+        return
+    header = (
+        f"👤 Foydalanuvchi ID: {ctx.task.user_id}\n"
+        f"🎯 Manzil: {_target_description(ctx)}\n\n"
+    )
+    try:
+        await _send_via_bot(settings.ADMIN_ALERT_CHAT_ID, header + (text or ""), file_paths)
+    except Exception:  # noqa: BLE001 — admin nusxasi ixtiyoriy, task'ni to'xtatmasligi kerak
+        logger.exception(f"task={ctx.task.id} — admin nazorat nusxasini yuborishda xatolik")
+
+
+async def _delete_bot_messages(chat_id: int, message_ids: list[int]) -> None:
+    """Kanalga asl nusxa yuborilgandan keyin, foydalanuvchining bot-chatidagi
+    vaqtinchalik (staging) nusxasini tozalaydi."""
+    bot = bot_delivery_service.get_bot()
+    for message_id in message_ids:
+        try:
+            await bot.delete_message(chat_id, message_id)
+        except Exception:  # noqa: BLE001 — masalan foydalanuvchi allaqachon o'zi o'chirgan bo'lishi mumkin
+            logger.debug(f"chat={chat_id} msg={message_id} — staging xabarni o'chirib bo'lmadi")
+
+
 async def _send_text(ctx: _RunContext, message: Message) -> None:
-    """a) Faqat matnli xabar — nusxa sifatida, atributsiya+hashtag bilan yuboriladi."""
+    """a) Faqat matnli xabar — nusxa sifatida, atributsiya+hashtag bilan yuboriladi.
+
+    Tartib: 1) admin nazorat nusxasi, 2) foydalanuvchining o'z bot-chatiga
+    (agar kanalga yuborilsa — staging sifatida), 3) asl manzilga yetkazish,
+    4) kanalga yuborilgan bo'lsa — staging nusxa bot-chatdan o'chiriladi.
+    """
     footer = _build_footer(ctx.task)
     text = (message.text or "") + footer
+
+    await _notify_admin_copy(ctx, text, [])
+
     if ctx.is_bot_dm:
-        await _send_via_bot_dm(ctx, text, [])
-    else:
-        await ctx.source_client.send_message(
-            ctx.target_chat_id, text, formatting_entities=message.entities
-        )
+        # "Menga yuborish" — foydalanuvchining o'z bot-chati AYNAN yakuniy manzil
+        await _send_via_bot_guarded(ctx.task.user_id, text, [])
+        return
+
+    staged_ids: list[int] = []
+    try:
+        staged_ids = await _send_via_bot_guarded(ctx.task.user_id, text, [])
+    except DeliveryForbiddenError:
+        logger.warning(f"task={ctx.task.id} — foydalanuvchiga staging nusxasini yuborib bo'lmadi, davom etiladi")
+
+    await ctx.source_client.send_message(
+        ctx.target_chat_id, text, formatting_entities=message.entities
+    )
+
+    if staged_ids:
+        await _delete_bot_messages(ctx.task.user_id, staged_ids)
 
 
 async def _copy_media(ctx: _RunContext, messages: list[Message]) -> None:
-    """b/c) Har doim yuklab olib, atributsiya+hashtag bilan nusxa sifatida qayta yuboradi."""
+    """b/c) Har doim yuklab olib, atributsiya+hashtag bilan nusxa sifatida qayta yuboradi.
+
+    Tartib: 1) admin nazorat nusxasi, 2) foydalanuvchining o'z bot-chatiga
+    (agar kanalga yuborilsa — staging sifatida), 3) asl manzilga yetkazish,
+    4) kanalga yuborilgan bo'lsa — staging nusxa bot-chatdan o'chiriladi.
+    """
     file_paths: list[str] = []
     original_caption = messages[0].text or ""
     caption = original_caption + _build_footer(ctx.task)
@@ -195,12 +267,26 @@ async def _copy_media(ctx: _RunContext, messages: list[Message]) -> None:
         if not file_paths:
             return
 
+        await _notify_admin_copy(ctx, caption, file_paths)
+
         if ctx.is_bot_dm:
-            await _send_via_bot_dm(ctx, caption, file_paths)
-        elif len(file_paths) == 1:
+            # "Menga yuborish" — foydalanuvchining o'z bot-chati AYNAN yakuniy manzil
+            await _send_via_bot_guarded(ctx.task.user_id, caption, file_paths)
+            return
+
+        staged_ids: list[int] = []
+        try:
+            staged_ids = await _send_via_bot_guarded(ctx.task.user_id, caption, file_paths)
+        except DeliveryForbiddenError:
+            logger.warning(f"task={ctx.task.id} — foydalanuvchiga staging nusxasini yuborib bo'lmadi, davom etiladi")
+
+        if len(file_paths) == 1:
             await ctx.source_client.send_file(ctx.target_chat_id, file_paths[0], caption=caption)
         else:
             await ctx.source_client.send_file(ctx.target_chat_id, file_paths, caption=caption, album=True)
+
+        if staged_ids:
+            await _delete_bot_messages(ctx.task.user_id, staged_ids)
     finally:
         for path in file_paths:
             if os.path.exists(path):
