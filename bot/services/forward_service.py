@@ -75,14 +75,26 @@ class _RunContext:
         return self.task.delivery_method == DeliveryMethod.BOT_DM
 
 
+def _build_task_hashtag(task: ForwardTask) -> str:
+    """
+    Har bir ko'chirilgan postga — aynan qaysi vazifa orqali yuborilganini bildiruvchi
+    hashtag (masalan: #task_a1b2c3d4). UUID dagi tire ("-") belgilar olib tashlanadi,
+    chunki Telegram hashtag'ida tire ishlatilsa, hashtag o'sha joyda uzilib qoladi.
+    """
+    raw_id = str(task.id).replace("-", "")
+    return f"#task_{raw_id}"
+
+
 def _build_footer(task: ForwardTask) -> str:
     """
     Har bir ko'chirilgan postga qo'shiladigan atributsiya + hashtag qatori.
-    Kimga tegishli ekanini ko'rsatadi va bitta hashtag qo'shadi.
+    Kimga tegishli ekanini ko'rsatadi, manba hashtag'ini va vazifa (task) ID
+    hashtag'ini qo'shadi.
     """
     source = task.source_title or str(task.source_chat_id)
     hashtag = task.hashtag or DEFAULT_HASHTAG
-    return f"\n\n📤 Manba: {source}\n{hashtag}"
+    task_hashtag = _build_task_hashtag(task)
+    return f"\n\n📤 Manba: {source}\n{hashtag} {task_hashtag}"
 
 
 def _get_message_ids(task: ForwardTask) -> list[int] | range:
