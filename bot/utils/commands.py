@@ -8,7 +8,13 @@ Scope har bir chat (user_id) uchun alohida o'rnatiladi (`BotCommandScopeChat`).
 from __future__ import annotations
 
 from aiogram import Bot
-from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
+from aiogram.types import (
+    BotCommand,
+    BotCommandScopeAllGroupChats,
+    BotCommandScopeAllPrivateChats,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
+)
 from loguru import logger
 
 from bot.db import crud
@@ -29,8 +35,18 @@ ADMIN_ONLY_COMMANDS = [
 
 
 async def set_default_commands(bot: Bot) -> None:
-    """Barcha oddiy foydalanuvchilar uchun standart komandalar ro'yxati."""
-    await bot.set_my_commands(DEFAULT_COMMANDS, scope=BotCommandScopeDefault())
+    """
+    Standart komandalar ro'yxati — FAQAT shaxsiy chatlarda ko'rinadi.
+
+    `BotCommandScopeDefault` barcha chat turlariga (shu jumladan guruhlarga) tarqaladi,
+    shuning uchun uni ishlatmaymiz. `BotCommandScopeAllPrivateChats` orqali faqat
+    foydalanuvchi botga shaxsiy yozganda "/" menyusi chiqadi. Guruhlar uchun bo'sh
+    ro'yxat va umumiy Default scope ham tozalanadi — aks holda eski/tarqalgan
+    komandalar guruhlarda ko'rinishda qolib ketishi mumkin.
+    """
+    await bot.set_my_commands(DEFAULT_COMMANDS, scope=BotCommandScopeAllPrivateChats())
+    await bot.delete_my_commands(scope=BotCommandScopeAllGroupChats())
+    await bot.delete_my_commands(scope=BotCommandScopeDefault())
 
 
 async def set_admin_commands(bot: Bot, user_id: int) -> None:
