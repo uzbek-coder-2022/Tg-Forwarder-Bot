@@ -36,7 +36,6 @@ from bot.db import crud
 from bot.keyboards.inline import main_menu_kb
 from bot.services import telethon_service
 from bot.states.registration_states import RegistrationStates
-from bot.config import settings as app_settings
 
 router = Router(name="registration")
 
@@ -84,6 +83,60 @@ async def _discard_client(user_id: int) -> None:
             logger.exception(f"user_id={user_id}: pending client'ni uzishda xatolik")
 
 
+@router.message(RegistrationStates.waiting_api_id)
+async def process_api_id(message: Message, state: FSMContext):
+    """
+    Har bir foydalanuvchi o'zining shaxsiy api_id'sini (my.telegram.org'dan)
+    kiritadi. MUHIM: bu qadam ataylab qo'shildi — barcha foydalanuvchilarni
+    bitta umumiy (global) api_id bilan login qildirish Telegram tomonidan
+    ommaviy/avtomatlashtirilgan faoliyat sifatida baholanadi va bu
+    "kod muddati tugadi" xatoligini sun'iy ravishda tezlashtiradi.
+    """
+    user_id = message.from_user.id
+    async with _get_lock(user_id):
+        raw = (message.text or "").strip()
+        await _safe_delete(message)
+
+        if not raw.isdigit():
+            await message.answer(
+                "⚠️ api_id faqat raqamlardan iborat bo'lishi kerak.\n\n"
+                "my.telegram.org saytiga o'z telefon raqamingiz bilan kiring, "
+                "\"API development tools\" bo'limidan olingan <b>api_id</b>ni yuboring:",
+                parse_mode="HTML",
+            )
+            return
+
+        await state.update_data(api_id=int(raw))
+        await message.answer(
+            "✅ api_id qabul qilindi.\n\n"
+            "Endi <b>api_hash</b>ni yuboring (my.telegram.org saytida api_id bilan bir joyda ko'rsatiladi, "
+            "32 belgili harf-raqamli satr):",
+            parse_mode="HTML",
+        )
+        await state.set_state(RegistrationStates.waiting_api_hash)
+
+
+@router.message(RegistrationStates.waiting_api_hash)
+async def process_api_hash(message: Message, state: FSMContext):
+    user_id = message.from_user.id
+    async with _get_lock(user_id):
+        api_hash = (message.text or "").strip()
+        await _safe_delete(message)
+
+        if len(api_hash) != 32 or not all(c in "0123456789abcdefABCDEF" for c in api_hash):
+            await message.answer(
+                "⚠️ api_hash noto'g'ri ko'rinishda (32 belgili harf-raqamli satr bo'lishi kerak). "
+                "Qaytadan yuboring:"
+            )
+            return
+
+        await state.update_data(api_hash=api_hash)
+        await message.answer(
+            "📱 Endi telefon raqamingizni +XXXXXXXXXXX formatida yuboring:"
+        )
+        await state.set_state(RegistrationStates.waiting_phone)
+
+
 @router.message(RegistrationStates.waiting_phone)
 async def process_phone(message: Message, state: FSMContext):
     user_id = message.from_user.id
@@ -93,11 +146,15 @@ async def process_phone(message: Message, state: FSMContext):
             await message.answer("⚠️ Telefon raqami +XXXXXXXXXXX formatida bo'lishi kerak. Qaytadan yuboring:")
             return
 
-        api_id = app_settings.BOT_API_ID
-        api_hash = app_settings.BOT_API_HASH
+        data = await state.get_data()
+        api_id = data.get("api_id")
+        api_hash = data.get("api_hash")
 
         if not api_id or not api_hash:
-            await message.answer("❌ Tizimda API ID va HASH sozlanmagan. Iltimos adminga murojaat qiling.")
+            # Bu holat yuz bermasligi kerak (FSM waiting_phone'dan oldin
+            # waiting_api_id/waiting_api_hash'dan o'tadi), lekin himoya sifatida:
+            await message.answer("⚠️ api_id/api_hash topilmadi. /start bilan qaytadan boshlang.")
+            await state.clear()
             return
 
         await _safe_delete(message)
@@ -304,11 +361,16 @@ async def _finish_registration(message: Message, state: FSMContext, client) -> N
     data = await state.get_data()
     session_string = client.session.save()
 
-    # Markaziy sozlamalar orqali ma'lumotlarni saqlash
+    # Har bir foydalanuvchining SHAXSIY api_id/api_hash'i saqlanadi (global
+    # app_settings.BOT_API_ID/BOT_API_HASH EMAS — ular botning lokal Bot API
+    # server konfiguratsiyasiga tegishli, foydalanuvchi login'lariga aloqasi
+    # yo'q). Buni aralashtirib yuborish barcha foydalanuvchilarni bitta
+    # umumiy api_id ostida login qildirib, Telegram'ning anti-abuse tizimini
+    # keraksiz ishga tushirar edi (tez-tez "kod muddati tugadi" xatoligi).
     await crud.save_user_credentials(
         user_id=user_id,
-        api_id=app_settings.BOT_API_ID,
-        api_hash=app_settings.BOT_API_HASH,
+        api_id=data["api_id"],
+        api_hash=data["api_hash"],
         phone=data["phone"],
         session_string=session_string,
     )
