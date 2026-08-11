@@ -8,6 +8,8 @@ Telethon client pool va sessiya boshqaruvi.
 from __future__ import annotations
 
 import asyncio
+import random
+import time
 from datetime import datetime, timezone
 
 from cachetools import TTLCache
@@ -49,9 +51,56 @@ class AccountBannedError(Exception):
     """Telegram akkaunt butunlay bloklangan — qayta ro'yxatdan o'tish taklif qilinmaydi."""
 
 
+# Turli "qurilma" profillari — har bir login boshqa profil bilan amalga oshiriladi,
+# shunda Telegram nazarida barcha login'lar bir xil "qurilma"dan kelayotgandek
+# ko'rinmaydi (bitta api_id orqali ko'plab akkaunt login qilinganda anti-abuse
+# tizimini keraksiz "shubhali" deb belgilashini kamaytiradi).
+_DEVICE_PROFILES = [
+    {"device_model": "Samsung Galaxy S23", "system_version": "Android 14", "app_version": "10.14.0"},
+    {"device_model": "Samsung Galaxy A54", "system_version": "Android 13", "app_version": "10.13.2"},
+    {"device_model": "Xiaomi Redmi Note 12", "system_version": "Android 13", "app_version": "10.12.0"},
+    {"device_model": "iPhone 13", "system_version": "iOS 17.4", "app_version": "10.9.2"},
+    {"device_model": "iPhone 14 Pro", "system_version": "iOS 17.5", "app_version": "10.10.0"},
+    {"device_model": "Google Pixel 7", "system_version": "Android 14", "app_version": "10.14.0"},
+]
+_LANG_CODES = ["uz", "ru", "en"]
+
+# Login urinishlari orasidagi minimal vaqt (soniyada). Bitta api_id orqali
+# ko'plab telefon raqamlari juda tez ketma-ket login qilinishi Telegram
+# tomonidan "userbot/ommaviy login" xatti-harakati sifatida baholanib,
+# kodlar sun'iy ravishda tezroq bekor qilinishiga sabab bo'lishi mumkin.
+_MIN_LOGIN_INTERVAL_SECONDS = 5.0
+
+_login_throttle_lock = asyncio.Lock()
+_last_login_started_at = 0.0
+
+
+async def _throttle_login() -> None:
+    """Ketma-ket login urinishlari orasida minimal interval'ni ta'minlaydi."""
+    global _last_login_started_at
+    async with _login_throttle_lock:
+        now = time.monotonic()
+        wait_for = _MIN_LOGIN_INTERVAL_SECONDS - (now - _last_login_started_at)
+        if wait_for > 0:
+            await asyncio.sleep(wait_for)
+        _last_login_started_at = time.monotonic()
+
+
 async def create_client_for_login(api_id: int, api_hash: str) -> TelegramClient:
     """Ro'yxatdan o'tish (login) jarayoni uchun vaqtinchalik, bo'sh sessiyali client."""
-    client = TelegramClient(StringSession(), api_id, api_hash)
+    await _throttle_login()
+
+    profile = random.choice(_DEVICE_PROFILES)
+    client = TelegramClient(
+        StringSession(),
+        api_id,
+        api_hash,
+        device_model=profile["device_model"],
+        system_version=profile["system_version"],
+        app_version=profile["app_version"],
+        lang_code=random.choice(_LANG_CODES),
+        system_lang_code="uz",
+    )
     await client.connect()
     return client
 
