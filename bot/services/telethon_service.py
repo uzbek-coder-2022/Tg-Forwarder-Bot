@@ -7,6 +7,7 @@ Telethon client pool va sessiya boshqaruvi.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 
 from cachetools import TTLCache
@@ -24,6 +25,20 @@ from telethon.sessions import StringSession
 from bot.db import crud
 
 _client_cache: TTLCache[int, TelegramClient] = TTLCache(maxsize=256, ttl=600)  # 10 daqiqa TTL
+
+# Har bir foydalanuvchi uchun alohida lock — get_user_client bir vaqtda
+# bir necha marta chaqirilganda (masalan, parallel task'lar tomonidan) bitta
+# foydalanuvchi uchun bir nechta Telethon ulanishi baravariga ochilib
+# ketishining oldini oladi.
+_client_locks: dict[int, asyncio.Lock] = {}
+
+
+def _get_client_lock(user_id: int) -> asyncio.Lock:
+    lock = _client_locks.get(user_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _client_locks[user_id] = lock
+    return lock
 
 
 class SessionInvalidError(Exception):
@@ -50,14 +65,21 @@ async def get_user_client(user_id: int) -> TelegramClient:
     if cached is not None and cached.is_connected():
         return cached
 
-    creds = await crud.get_decrypted_credentials(user_id)
-    if creds is None or not creds["is_session_valid"] or not creds["session_string"]:
-        raise SessionInvalidError(f"user_id={user_id} uchun yaroqli sessiya topilmadi")
+    async with _get_client_lock(user_id):
+        # Lock ichida qayta tekshiramiz — biz kutayotgan vaqtda boshqa
+        # chaqiruv allaqachon client yaratgan/cache'lagan bo'lishi mumkin.
+        cached = _client_cache.get(user_id)
+        if cached is not None and cached.is_connected():
+            return cached
 
-    client = TelegramClient(StringSession(creds["session_string"]), creds["api_id"], creds["api_hash"])
-    await client.connect()
-    _client_cache[user_id] = client
-    return client
+        creds = await crud.get_decrypted_credentials(user_id)
+        if creds is None or not creds["is_session_valid"] or not creds["session_string"]:
+            raise SessionInvalidError(f"user_id={user_id} uchun yaroqli sessiya topilmadi")
+
+        client = TelegramClient(StringSession(creds["session_string"]), creds["api_id"], creds["api_hash"])
+        await client.connect()
+        _client_cache[user_id] = client
+        return client
 
 
 async def health_check(user_id: int) -> bool:
